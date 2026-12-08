@@ -8,6 +8,9 @@ fonctionne avec un capteur FreeStyle Libre et une pompe Medtrum.
 
 *[English version](README.en.md)*
 
+**Présentation complète du projet** : pourquoi je l'ai créé, comment il fonctionne expliqué simplement, ses
+fonctionnalités et ses résultats, sur [cheu.myspheremedia.com/gluciprote](https://cheu.myspheremedia.com/gluciprote/).
+
 > ## ⚠️ Avertissement médical, à lire avant tout
 >
 > **Gluciprote est un logiciel expérimental et personnel.** Il n'est **pas certifié comme dispositif

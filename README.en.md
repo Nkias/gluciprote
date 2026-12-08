@@ -8,6 +8,9 @@ FreeStyle Libre sensor and a Medtrum pump.
 
 *[Version française](README.md)*
 
+**Full project story** (in French): why I built it, how it works explained simply, its features and its
+results, at [cheu.myspheremedia.com/gluciprote](https://cheu.myspheremedia.com/gluciprote/).
+
 > ## ⚠️ Medical disclaimer: read this first
 >
 > **Gluciprote is experimental, personal software.** It is **not certified as a medical device**, it has not
