@@ -31,7 +31,7 @@ public struct DoseLimits: Equatable, Sendable {
     public var validationLimit: Double
     /// U par boucle, correction et repas ensemble.
     public var maxPerLoop: Double
-    /// Dosage par paliers (l'utilisateur, 15/11/2026) : nil pour la règle d'origine (40 % à chaque boucle).
+    /// Dosage par paliers (décision de conception) : nil pour la règle d'origine (40 % à chaque boucle).
     public var staged: Staged? = nil
 
     /// Première dose : une part de ce qu'il manque, plafonnée à `maxPerDose`. Ensuite, tant que l'épisode dure
@@ -45,7 +45,7 @@ public struct DoseLimits: Equatable, Sendable {
 
     /// Cahier des charges du 1er novembre 2026 (§ 3).
     public static let spec = DoseLimits(maxPerDose: 1, maxPerHour: 3, validationLimit: 5, maxPerLoop: 2)
-    /// Décision de l'utilisateur du 15/11/2026, d'après l'expérience du week-end : d'abord la moitié de ce qu'il manque,
+    /// Décision de conception, d'après l'expérience du week-end : d'abord la moitié de ce qu'il manque,
     /// 5 U au plus ; puis le reste par pas de 2 U au plus, espacés de 15 min pour voir l'effet ; 15 U de corrections
     /// au plus sur 3 h avant validation. Plafond horaire : 5 U + trois pas de 2 U, soit 11 U.
     public static let november15 = DoseLimits(maxPerDose: 5, maxPerHour: 11, validationLimit: 15, maxPerLoop: 5,
@@ -161,8 +161,17 @@ public enum CorrectionPolicy {
         guard rounded > 0 else { return none("Plafond de \(format(maxPerHour)) U par heure atteint") }
         return CorrectionDecision(
             units: rounded, needsValidation: false,
-            reason: (AutomaticBolus.allowed ? "Correction automatique de " : "Correction calculée (non envoyée) de ")
-                + "\(format(rounded)) U (sur \(format(full)) U nécessaires\(origin))")
+            reason: "Correction calculée de \(format(rounded)) U (sur \(format(full)) U nécessaires\(origin))")
+    }
+
+    /// Bolus réellement injectés qui comptent comme corrections précédentes (R7-bis) : les envois automatiques des
+    /// 3 dernières heures, et tout autre bolus (repas, correction validée) de moins d'une période d'espacement, le
+    /// temps d'en voir l'effet. Rien d'autre : jamais une décision calculée mais non envoyée.
+    public static func countedInjections(_ injected: [InjectedBolus], now: Date) -> [(Date, Double)] {
+        let spacing = DoseLimits.current.staged?.spacing ?? 15 * 60
+        return injected.filter { $0.units.isFinite && $0.units > 0 && $0.date.timeIntervalSince1970.isFinite }
+            .filter { $0.automatic || now.timeIntervalSince($0.date) < spacing }   // date future : dose toute récente
+            .map { ($0.date, $0.units) }
     }
 
     /// Arrondi vers le bas au pas de la pompe (0,05 U), tolérant aux erreurs de flottants.

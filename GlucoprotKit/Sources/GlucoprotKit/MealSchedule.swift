@@ -74,7 +74,7 @@ enum MealSchedule {
     }
 
     /// Heure d'un repas « tôt » : le premier quart des heures de bolus de ce moment sur 90 jours, semaine et week-end
-    /// séparés. L'utilisateur fait son bolus en saisissant le repas et mange dans les 5 min : viser la médiane ferait partir
+    /// séparés. l'utilisateur fait son bolus en saisissant le repas et mange dans les 5 min : viser la médiane ferait partir
     /// l'alerte du bolus après le début de la moitié des repas. Nil sous 3 repas.
     static func earlyMinutes(_ moment: MealMoment, weekend: Bool, meals: [Meal], now: Date,
                              calendar: Calendar = .current) -> Int? {
@@ -106,6 +106,17 @@ enum MealSchedule {
         return candidates
             .filter { abs($0.time.timeIntervalSince(now)) <= 3600 }
             .min { abs($0.time.timeIntervalSince(now)) < abs($1.time.timeIntervalSince(now)) }
+    }
+
+    /// Repas principal de la plage en cours (heure du jour à moins d'1 h de `now`) dont rien n'est saisi aujourd'hui,
+    /// à ne pas remplacer sur la montre par le repas suivant (point 42). Nil si la plage est vide ou le repas saisi.
+    static func pendingMoment(settings: Settings, meals: [Meal], now: Date, calendar: Calendar = .current) -> MealMoment? {
+        guard let event = activeEvent(settings: settings, meals: meals, now: now, calendar: calendar) else { return nil }
+        let entered = meals.contains { meal in
+            calendar.isDate(meal.date, inSameDayAs: event.time)
+                && (meal.moment ?? MealMoment.suggested(for: meal.date, calendar: calendar)) == event.moment
+        }
+        return entered ? nil : event.moment
     }
 
     /// Prochain repas après `now`, aujourd'hui ou demain.

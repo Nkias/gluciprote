@@ -1,7 +1,7 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
 
-// « Envoyer le reste » d'un repas automatique (validé par l'utilisateur le 01/12/2026) : carte du repas en cours dans
+// « Envoyer le reste » d'un repas automatique (validé en conception) : carte du repas en cours dans
 // l'écran Loop, et fenêtre de choix (taille du repas ou glucides estimés).
 
 /// Carte du repas automatique en cours (ou arrêté depuis moins de 3 h) dans l'écran principal de Loop.
@@ -9,27 +9,50 @@ public struct AutoMealCard: View {
     let context: AutoMealRemainderContext
     let active: Bool
     let onSendRemainder: () -> Void
+    /// Repas annoncé par « Je mange » encore annulable : bouton « Je ne mange pas » (glucides retirés). nil : pas de bouton.
+    let onNotEaten: (() -> Void)?
+    /// Repas déjà saisi (L3-T6) ; nil : pas encore saisi.
+    let entry: AutoMealEntry?
 
-    public init(context: AutoMealRemainderContext, active: Bool, onSendRemainder: @escaping () -> Void) {
+    public init(context: AutoMealRemainderContext, active: Bool, onSendRemainder: @escaping () -> Void,
+                onNotEaten: (() -> Void)? = nil, entry: AutoMealEntry? = nil) {
+        self.entry = entry
         self.context = context
         self.active = active
         self.onSendRemainder = onSendRemainder
+        self.onNotEaten = onNotEaten
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("\(context.moment.frenchLabel) : repas automatique\(active ? " en cours" : "")", systemImage: "fork.knife")
                 .font(.headline)
-            Text("\(LoopActions.number(context.sentUnits)) U envoyés sur \(LoopActions.number(context.estimatedUnits)) U prévus.")
-                .font(.subheadline)
-            Text("Repas pas encore saisi ? Envoie le reste en estimant la taille du repas. Tu pourras corriger ensuite en saisissant le repas ou en le prenant en photo.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if let entry {
+                Text(AutoMealCardText.title(entry)).font(.subheadline)
+                Text(AutoMealCardText.firstPart(entry)).font(.caption).foregroundStyle(.secondary)
+                if let status = AutoMealCardText.status(entry.remainder) {
+                    Text(status).font(.caption)
+                }
+            } else {
+                Text("\(LoopActions.number(context.sentUnits)) U envoyés sur \(LoopActions.number(context.estimatedUnits)) U prévus.")
+                    .font(.subheadline)
+                Text("Repas pas encore saisi ? Envoie le reste en estimant la taille du repas. Tu pourras corriger ensuite en saisissant le repas ou en le prenant en photo.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Button(action: onSendRemainder) {
                 Label("Envoyer le reste", systemImage: "paperplane.fill")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .disabled(entry.map { !AutoMealCardText.canSendRemainder($0.remainder) } ?? false)
+            if let onNotEaten {
+                Button(role: .destructive, action: onNotEaten) {
+                    Label("Je ne mange pas", systemImage: "xmark.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.orange.opacity(0.12)))

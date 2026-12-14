@@ -1,6 +1,6 @@
 import Foundation
 
-// Plafond de bolus (demande de l'utilisateur du 15/11/2026) : pas plus de 25 U de bolus au total sur 3 h sans une
+// Plafond de bolus (demande de conception) : pas plus de 25 U de bolus au total sur 3 h sans une
 // validation manuelle. Logique pure. Garde-fou commun à tous les algorithmes.
 // - bolus automatique qui ferait dépasser : non envoyé, alerte « à valider toi-même » ;
 // - bolus manuel qui ferait dépasser : deuxième confirmation à l'écran avant l'envoi ;

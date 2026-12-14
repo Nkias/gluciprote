@@ -101,10 +101,10 @@ final class SafetyLocksTests: XCTestCase {
         // V9 : 2 h à Paris
         XCTAssertEqual(SafetyLocks.active(for: neutral(at: parisDate(2, 0))), [.night])
 
-        // V10
+        // V10 supprimé (décision de conception) : un verre noté ne bloque plus rien.
         var v10 = neutral()
-        v10.lastAlcohol = v10.date.addingTimeInterval(-11 * 3600)
-        XCTAssertEqual(SafetyLocks.active(for: v10), [.alcohol])
+        v10.lastAlcohol = v10.date.addingTimeInterval(-1 * 3600)
+        XCTAssertEqual(SafetyLocks.active(for: v10), [])
         var v10b = neutral()
         v10b.lastAlcohol = v10b.date.addingTimeInterval(-13 * 3600)
         XCTAssertEqual(SafetyLocks.active(for: v10b), [])
@@ -203,5 +203,28 @@ final class SafetyLocksTests: XCTestCase {
             var t = neutral(); t.therapy.sensitivity = bad
             XCTAssertFalse(SafetyLocks.active(for: t).isEmpty)
         }
+    }
+
+    /// V7 en clair : bolus en cours avec taille et départ connus, sinon texte inchangé.
+    func testPumpUncertainDescribeNamesBolusInProgress() {
+        var v = neutral()
+        v.bolusInProgress = true
+        XCTAssertEqual(SafetyLocks.describe([.pumpUncertain], input: v, timeZone: paris), SafetyLock.pumpUncertain.label)
+        v.bolusInProgressUnits = 5
+        v.bolusInProgressStart = v.date
+        let end = BolusInProgress.estimatedEnd(start: v.date, units: 5)
+        XCTAssertEqual(SafetyLocks.describe([.pumpUncertain], input: v, timeZone: paris),
+                       "bolus de 5 U en cours, fin estimée vers \(LoopActions.time(end, paris))")
+        v.bolusInProgress = false
+        XCTAssertEqual(SafetyLocks.describe([.pumpUncertain], input: v, timeZone: paris), SafetyLock.pumpUncertain.label)
+    }
+
+    func testOldJSONWithoutBolusFieldsStillDecodes() throws {
+        let data = try JSONEncoder().encode(neutral())
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json.removeValue(forKey: "bolusInProgressUnits")
+        json.removeValue(forKey: "bolusInProgressStart")
+        let old = try JSONSerialization.data(withJSONObject: json)
+        XCTAssertNil(try JSONDecoder().decode(GhostInput.self, from: old).bolusInProgressUnits)
     }
 }

@@ -1,6 +1,6 @@
 # Gluciprote
 
-[![CI](https://github.com/Nkias/gluciprot/actions/workflows/ci.yml/badge.svg)](https://github.com/Nkias/gluciprot/actions/workflows/ci.yml)
+[![CI](https://github.com/Nkias/gluciprote/actions/workflows/ci.yml/badge.svg)](https://github.com/Nkias/gluciprote/actions/workflows/ci.yml)
 
 Application iOS pour les personnes diabétiques qui veulent compter leurs glucides et leurs protéines sans tout peser à la main. L’application pilote aussi une pompe à insuline en boucle semi-fermée et fermée.
 Elle se compile soi-même, s'appuie sur [Loop](https://loopkit.github.io/loopdocs/) et
@@ -27,9 +27,12 @@ fonctionnalités et ses résultats, sur [cheu.myspheremedia.com/gluciprote](http
 
 ## Garde-fous de la boucle
 
-- **Aucun bolus automatique** : un verrou global (`AutomaticBolus.allowed`) est fermé par défaut. Toute dose
-  d'insuline en bolus, y compris celle d'un repas, est **proposée** puis **validée par la personne** (avec Face ID).
+- **Boucle semi-fermée (mode par défaut)** : le bolus automatique de Loop (`AutomaticBolus.allowed`) reste fermé.
+  Toute dose d'insuline en bolus, y compris celle d'un repas, est **proposée** puis **validée par la personne**.
   Le bouton « Je vais manger » d'une notification ouvre l'app et propose la dose : il ne l'envoie pas seul.
+- **Boucle fermée (depuis la 1.2.0, à activer soi-même avec Face ID)** : Gluciprote envoie seul les corrections et
+  les doses de repas, sous des verrous qu'aucun réglage ne contourne (plafonds de dose, données récentes, aucune
+  insuline automatique de 0 h à 6 h). Chaque envoi est notifié et inscrit au journal.
 - Loop peut en revanche régler la **basale** (basales temporaires, baisses et coupures). Les hausses
   automatiques de la basale sont interdites la nuit, de 0 h à 6 h.
 - Changer le mode de boucle ou l'algorithme qui pilote la pompe demande une confirmation par Face ID dès que le
@@ -41,7 +44,8 @@ fonctionnalités et ses résultats, sur [cheu.myspheremedia.com/gluciprote](http
 - **Compter les glucides et les protéines** d'un repas : base d'aliments (table Ciqual, Open Food Facts),
   recettes, photo de l'assiette analysée par une IA, recherche web d'un plat introuvable.
 - **Prédire la glycémie** après un repas et repérer ce qui s'est passé (coach de repas).
-- **Une boucle semi-fermée avec Loop** : Gluciprote prépare, Loop et la personne valident.
+- **Une boucle avec Loop** : semi-fermée (Gluciprote prépare, la personne valide) ou fermée depuis la 1.2.0
+  (Gluciprote envoie seul, sous verrous).
 - **Un capteur Libre** (via LibreLinkUp) et **une pompe Medtrum** (grâce à
   [MedtrumKit](https://github.com/jbr7rr/MedtrumKit)).
 - **Des rapports pour l'équipe médicale** : graphiques, PDF, texte rédigé par une IA.
@@ -73,7 +77,7 @@ réinstaller depuis Xcode chaque semaine. Un compte développeur payant (99 USD 
 
 1. Récupère le code avec ses sous-modules :
    ```
-   git clone --recurse-submodules https://github.com/Nkias/gluciprot.git
+   git clone --recurse-submodules https://github.com/Nkias/gluciprote.git
    cd gluciprot
    ```
 2. Applique les modifications de Gluciprote sur Loop (une seule fois) :

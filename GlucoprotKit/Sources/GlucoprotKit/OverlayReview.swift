@@ -488,7 +488,7 @@ struct OverlayReviewSections: View {
                     Spacer()
                     Pill(text: outcome.verdict.label, foreground: outcome.verdict.color, background: outcome.verdict.color.opacity(0.15))
                 }
-                Text("\(outcome.meal.carbs.fr(0)) g glucides · \(outcome.meal.protein.fr(0)) g protéines · dose \(outcome.meal.bolus.fr(1)) U")
+                Text("\(outcome.meal.carbs.fr(0)) g glucides · \(outcome.meal.protein.fr(0)) g protéines · dose \(outcome.meal.bolusText)")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("Avant : \(outcome.before.map(shown) ?? "—") · à +2 h : \(outcome.after2h.map(shown) ?? "—") · plus bas sur 3 h : \(outcome.lowest3h.map(shown) ?? "—") \(unit.label)")
                     .font(.caption).foregroundStyle(.secondary)

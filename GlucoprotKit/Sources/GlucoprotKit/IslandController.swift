@@ -205,7 +205,10 @@ final class IslandController {
             case .update(let form, let alert):
                 let content = await content(form: form, layout: layout, store: store, now: now)
                 var configuration: AlertConfiguration?
-                if alert, let glucoseEvent = inputs.glucoseEvent, let sensor {
+                // Coupure « Alertes » de Loop : l'îlot se met à jour sans sonner pour une glycémie haute (05/12/2026 :
+                // l'iPhone vibrait la nuit malgré la coupure). La glycémie basse sonne toujours.
+                if alert, let glucoseEvent = inputs.glucoseEvent, let sensor,
+                   !(glucoseEvent == .high && LoopAlertsMute.isMuted(now: now)) {
                     let title = glucoseEvent == .high ? "Glycémie haute" : "Glycémie basse"
                     let body = settings.formatGlucose(sensor.value(in: settings.glucoseUnit))
                     configuration = AlertConfiguration(title: LocalizedStringResource(stringLiteral: title),
@@ -347,7 +350,7 @@ final class IslandController {
 
     /// Contenu avec les icônes à animer : celles dont la valeur a changé depuis le dernier état envoyé à cette
     /// activité. `activity.content` ne convient pas : iOS y laisse l'état de création, même après des mises à jour
-    /// (vu sur l'iPhone de l'utilisateur le 31/10), et rien n'était jamais animé. Le dernier état est gardé dans les
+    /// (vu sur l'iPhone de test le 31/10), et rien n'était jamais animé. Le dernier état est gardé dans les
     /// réglages, car iOS relance souvent l'app entre deux mises à jour.
     private func withMotion(_ content: ActivityContent<IslandAttributes.ContentState>,
                             since activity: Activity<IslandAttributes>) -> ActivityContent<IslandAttributes.ContentState> {

@@ -1,6 +1,6 @@
 import Foundation
 
-// Garde capteur (demande de l'utilisateur du 15/11/2026) : logique pure. Garde-fou commun à tous les algorithmes : on ne
+// Garde capteur (demande de conception) : logique pure. Garde-fou commun à tous les algorithmes : on ne
 // dose jamais sur une glycémie qui n'est pas à jour.
 // - bolus automatique seulement si la dernière mesure a moins de 5 min (2 min d'abord, élargi par l'utilisateur le
 //   15/11/2026) ; au-delà, le bolus est retenu et une alerte part ;
@@ -123,5 +123,26 @@ public final class SensorRecoveryStore: @unchecked Sendable {
 
     public static func resumeBody(_ mode: LoopMode) -> String {
         "15 min de mesures régulières : Loop est revenu en \(mode == .closed ? "boucle fermée" : "boucle semi-fermée"), comme avant la coupure du capteur."
+    }
+}
+
+// Trace de la garde capteur dans le journal des actions (L7-T2, point 22). Fonctions pures : l'heure se formate avec
+// le calendrier passé en paramètre, une mesure absente s'affiche « — ».
+public extension SensorGuard {
+    /// « HH:mm » dans le fuseau du calendrier, « — » si la date est absente.
+    static func clock(_ date: Date?, calendar: Calendar) -> String {
+        guard let date else { return "—" }
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+
+    /// Ligne de départ : « Garde capteur : boucle ouverte, dernière mesure à 20:23 ».
+    static func openJournalReason(lastMeasure: Date?, calendar: Calendar) -> String {
+        "Garde capteur : boucle ouverte, dernière mesure à \(clock(lastMeasure, calendar: calendar))"
+    }
+
+    /// Ligne de retour : « Capteur revenu à 20:45, retour en boucle fermée ».
+    static func resumeJournalReason(at date: Date, mode: LoopMode, calendar: Calendar) -> String {
+        "Capteur revenu à \(clock(date, calendar: calendar)), retour en boucle \(mode == .closed ? "fermée" : "semi-fermée")"
     }
 }

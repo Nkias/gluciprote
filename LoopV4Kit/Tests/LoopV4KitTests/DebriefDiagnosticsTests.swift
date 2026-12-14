@@ -286,4 +286,25 @@ final class DebriefDiagnosticsTests: XCTestCase {
         XCTAssertTrue(prompt.contains(#"réponds {"changes":[]}"#))
         XCTAssertTrue(DebriefExport.closingInstruction.contains("« Qualité des données » est KO"))
     }
+
+    /// V7 : la cause nomme le bolus en cours (taille, fin estimée) ou la pompe injoignable, séparément.
+    func testPumpUncertainCauseNamesBolusOrUnreachablePump() {
+        let (_, inputs) = day()
+        let decision = GhostDecision(date: at(12, 0), correctionUnits: 0, mealUnits: 0, locks: [.pumpUncertain],
+                                     detectedMeal: nil, reason: "rien", realBolusUnits: 0,
+                                     glucose: 100, insulinOnBoard: 1, enteredMeals: [])
+        var bolus = inputs[0]
+        bolus.bolusInProgress = true
+        bolus.bolusInProgressUnits = 5
+        bolus.bolusInProgressStart = at(12, 0)
+        let end = BolusInProgress.estimatedEnd(start: at(12, 0), units: 5)
+        let text = DebriefDiagnostics.measure(.pumpUncertain, decision: decision, input: bolus, series: []).text
+        XCTAssertTrue(text.contains("bolus de 5 U en cours, fin estimée vers \(LoopActions.time(end, paris))"))
+        XCTAssertFalse(text.contains("pompe injoignable"))
+        var unreachable = inputs[0]
+        unreachable.pumpReachable = false
+        let text2 = DebriefDiagnostics.measure(.pumpUncertain, decision: decision, input: unreachable, series: []).text
+        XCTAssertTrue(text2.contains("pompe injoignable"))
+        XCTAssertFalse(text2.contains("en cours"))
+    }
 }

@@ -22,7 +22,7 @@ struct TrioForecastView: View {
                 Section {
                     LabeledContent("Algorithme qui pilote Loop", value: pilot.label)
                 } footer: {
-                    Text("Sa prévision est en premier, sur 6 h. Les autres sont sur 3 h, pour comparer.")
+                    Text("Toutes les prévisions sont sur 3 h. Celle qui pilote Loop vient en premier, pour comparer.")
                 }
                 // L'algorithme qui pilote en premier ; puis Gluciprote, Loop, Trio.
                 ForEach(pilot.order, id: \.self) { kind in
@@ -35,7 +35,8 @@ struct TrioForecastView: View {
                                          pilots: pilot == .loop)
                     case .trio:
                         if let trio = TrioForecast.make(readings: readings, meals: meals, settings: store.settings, now: now) {
-                            TrioSection(trio: trio, settings: store.settings, pilots: pilot == .trio)
+                            TrioSection(trio: trio, settings: store.settings, pilots: pilot == .trio,
+                                    past: ForecastWindow.pastPoints(readings, now: now, unit: store.settings.glucoseUnit))
                         } else {
                             Section {
                                 ContentUnavailableView("Pas de prévision", systemImage: "chart.line.uptrend.xyaxis",
@@ -45,7 +46,8 @@ struct TrioForecastView: View {
                     }
                 }
                 OverlaySection(readings: readings, meals: meals, settings: store.settings, now: now)
-                ComparisonSection(readings: readings, meals: meals, settings: store.settings, now: now)
+                ComparisonSection(readings: readings, meals: meals, settings: store.settings, now: now,
+                                  detectedMeals: store.detectedMeals)
                 ForecastAISection()
             }
             .themedList()
@@ -68,6 +70,21 @@ struct PilotForecastSection: View {
         let _ = revision
         let pilot = ForecastPilot(id: loop?.pumpPilotAlgorithmID)
         let readings = store.glucoseReadings, meals = store.meals, settings = store.settings
+        let curve = Self.curve(loop: loop, readings: readings, meals: meals, settings: settings, now: now)
+        let points = curve.points, fromLoop = curve.fromLoop
+        GlucoseTimelineSection(points: points, pilotLabel: pilot.label, fromLoop: fromLoop, readings: readings,
+                               meals: loop?.expectedMeals(now: now) ?? [], settings: settings, now: now,
+                               simulated: loop?.recordsDosesOnly ?? true,
+                               onMealChange: { meal, change in
+                                   loop?.changeMeal(meal.moment, on: meal.start, to: change)
+                                   revision += 1
+                               })
+    }
+
+    /// Prévision de l'algorithme qui pilote, partagée avec le Dashboard. `fromLoop` : courbe calculée dans Loop.
+    static func curve(loop: GlucoprotLoopBridge?, readings: [GlucoseReading], meals: [Meal], settings: Settings,
+                      now: Date) -> (points: [GlucoseForecast.Point]?, fromLoop: Bool) {
+        let pilot = ForecastPilot(id: loop?.pumpPilotAlgorithmID)
         // Gluciprote : la courbe calculée dans Loop (toutes les doses inscrites dans Loop) quand elle est fraîche.
         let fromLoop: [GlucoseForecast.Point]? = pilot != .custom ? nil : loop?.customForecastFromLoop.flatMap { curve in
             let unit = settings.glucoseUnit.fromMgdl
@@ -75,20 +92,14 @@ struct PilotForecastSection: View {
         }
         let points: [GlucoseForecast.Point]? = switch pilot {
         case .custom:
-            fromLoop ?? CustomCurveSection.points(readings: readings, meals: meals, settings: settings, now: now, pilots: true)
+            fromLoop ?? CustomCurveSection.points(readings: readings, meals: meals, settings: settings, now: now)
         case .loop:
             LoopCurveSection.official(now: now, settings: settings)
-                ?? LoopCurveSection.port(readings: readings, meals: meals, settings: settings, now: now, pilots: true)
+                ?? LoopCurveSection.port(readings: readings, meals: meals, settings: settings, now: now)
         case .trio:
             TrioForecast.make(readings: readings, meals: meals, settings: settings, now: now)?.points
         }
-        GlucoseTimelineSection(points: points, pilotLabel: pilot.label, fromLoop: fromLoop != nil, readings: readings,
-                               meals: loop?.expectedMeals(now: now) ?? [], settings: settings, now: now,
-                               simulated: loop?.recordsDosesOnly ?? true,
-                               onMealChange: { meal, change in
-                                   loop?.changeMeal(meal.moment, on: meal.start, to: change)
-                                   revision += 1
-                               })
+        return (points, fromLoop != nil)
     }
 }
 
@@ -133,12 +144,12 @@ enum ForecastPilot: String {
         }
     }
 
-    /// Durée affichée : 6 h pour l'algorithme qui pilote, 3 h pour les autres.
-    static func horizon(pilots: Bool) -> TimeInterval { (pilots ? 6 : 3) * 3600 }
+    /// Durée affichée, la même pour tous les algorithmes (fenêtre commune de 3 h).
+    static let horizon = TimeInterval(ForecastWindow.futureHours) * 3600
 
-    static func cut(_ points: [GlucoseForecast.Point], pilots: Bool) -> [GlucoseForecast.Point] {
+    static func cut(_ points: [GlucoseForecast.Point]) -> [GlucoseForecast.Point] {
         guard let first = points.first else { return points }
-        let end = first.date.addingTimeInterval(horizon(pilots: pilots))
+        let end = first.date.addingTimeInterval(horizon)
         return points.filter { $0.date <= end }
     }
 }
@@ -159,9 +170,9 @@ private struct CustomCurveSection: View {
         let fromLoop: [GlucoseForecast.Point]? = loop?.customForecastFromLoop.flatMap { curve in
             let unit = settings.glucoseUnit.fromMgdl
             let all = curve.map { GlucoseForecast.Point(date: $0.date, value: $0.mgdl * unit) }
-            return all.count > 1 ? ForecastPilot.cut(all, pilots: pilots) : nil
+            return all.count > 1 ? ForecastPilot.cut(all) : nil
         }
-        let points = fromLoop ?? Self.points(readings: readings, meals: meals, settings: settings, now: now, pilots: pilots)
+        let points = fromLoop ?? Self.points(readings: readings, meals: meals, settings: settings, now: now)
         Section {
             if let points, let first = points.first {
                 let digits = settings.glucoseUnit.fractionDigits
@@ -174,14 +185,15 @@ private struct CustomCurveSection: View {
                              foreground: Theme.neutral, background: Theme.neutralSoft)
                 }
                 .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 8, trailing: 12))
-                ForecastChart(points: points, mainLabel: "Gluciprote", settings: settings)
+                ForecastChart(points: points, past: ForecastWindow.pastPoints(readings, now: now, unit: settings.glucoseUnit),
+                              mainLabel: "Gluciprote", settings: settings)
                     .frame(height: 190)
             } else {
                 ContentUnavailableView("Pas de prévision Gluciprote", systemImage: "chart.line.uptrend.xyaxis",
                                        description: Text("Il faut une mesure du capteur de moins de 20 min."))
             }
         } header: {
-            Text((pilots ? "Pilote Loop · " : "") + "Gluciprote · " + (pilots ? "6 h" : "3 h"))
+            Text((pilots ? "Pilote Loop · " : "") + "Gluciprote · 3 h")
         } footer: {
             Text(fromLoop != nil
                  ? "Ton algorithme, calculé dans Loop avec toutes les doses inscrites dans Loop (bolus manuels et automatiques, basales temporaires, coupures). Au-delà de 4 h, la courbe est moins sûre."
@@ -189,8 +201,7 @@ private struct CustomCurveSection: View {
         }
     }
 
-    static func points(readings: [GlucoseReading], meals: [Meal], settings: Settings, now: Date,
-                       pilots: Bool) -> [GlucoseForecast.Point]? {
+    static func points(readings: [GlucoseReading], meals: [Meal], settings: Settings, now: Date) -> [GlucoseForecast.Point]? {
         guard let sensor = GlucoseForecast.sensor(readings, now: now), let last = sensor.last else { return nil }
         let t0 = last.date.timeIntervalSinceReferenceDate
         let entries = CustomForecast.entries(meals, start: t0, now: now.timeIntervalSinceReferenceDate)
@@ -198,7 +209,7 @@ private struct CustomCurveSection: View {
             start: t0, glucose: last.mgdl, meals: entries.meals, doses: entries.doses,
             history: sensor.suffix(60).map { (date: $0.date.timeIntervalSinceReferenceDate, mgdl: $0.mgdl) },
             curve: { settings.insulinCurve(at: Date(timeIntervalSinceReferenceDate: $0)) },
-            horizon: Int(ForecastPilot.horizon(pilots: pilots) / 60))
+            horizon: Int(ForecastPilot.horizon / 60))
         let unit = settings.glucoseUnit.fromMgdl
         return result.points.enumerated().map {
             GlucoseForecast.Point(date: last.date.addingTimeInterval(Double($0.offset) * 300), value: $0.element * unit)
@@ -218,10 +229,10 @@ private struct OverlaySection: View {
     private func forecasts(at: Date, from: Date, to: Date, live: Bool) -> [(ForecastPilot, [GlucoseForecast.Point])] {
         let known = readings.filter { $0.date <= at }
         let knownMeals = meals.filter { $0.date <= at }
-        let custom = CustomCurveSection.points(readings: known, meals: knownMeals, settings: settings, now: at, pilots: false)
+        let custom = CustomCurveSection.points(readings: known, meals: knownMeals, settings: settings, now: at)
         // Loop : sa vraie courbe quand elle est fraîche (maintenant seulement), sinon le même calcul repris ici.
         let loop = (live ? LoopCurveSection.official(now: at, settings: settings) : nil)
-            ?? LoopCurveSection.port(readings: known, meals: knownMeals, settings: settings, now: at, pilots: false)
+            ?? LoopCurveSection.port(readings: known, meals: knownMeals, settings: settings, now: at)
         let trio = TrioForecast.make(readings: known, meals: knownMeals, settings: settings, now: at)?.points
         let candidates: [(ForecastPilot, [GlucoseForecast.Point]?)] = [(.custom, custom), (.loop, loop), (.trio, trio)]
         return candidates.compactMap { pair in
@@ -231,14 +242,14 @@ private struct OverlaySection: View {
     }
 
     var body: some View {
-        let end = now.addingTimeInterval(3 * 3600)
+        let end = now.addingTimeInterval(Double(ForecastWindow.futureHours) * 3600)
         let hourAgo = now.addingTimeInterval(-3600)
         // Maintenant : ce que chaque algorithme prévoit pour les 3 prochaines heures.
         let series = forecasts(at: now, from: now.addingTimeInterval(-600), to: end, live: true)
         // Il y a 1 h : ce que chacun prévoyait alors pour l'heure qui vient de passer (gardé pour comparer au réel).
         let earlier = forecasts(at: hourAgo, from: hourAgo.addingTimeInterval(-600), to: now, live: false)
         let unit = settings.glucoseUnit
-        let past = readings.filter { $0.source.isSensor && $0.date <= now && $0.date >= now.addingTimeInterval(-3 * 3600) }
+        let past = readings.filter { $0.source.isSensor && $0.date <= now && $0.date >= now.addingTimeInterval(-Double(ForecastWindow.pastHours) * 3600) }
             .sorted { $0.date < $1.date }
         Section {
             if series.isEmpty && earlier.isEmpty {
@@ -273,7 +284,7 @@ private struct OverlaySection: View {
                         .foregroundStyle(.secondary.opacity(0.5))
                         .lineStyle(StrokeStyle(lineWidth: 1))
                 }
-                .chartXScale(domain: now.addingTimeInterval(-3 * 3600)...end)
+                .chartXScale(domain: now.addingTimeInterval(-Double(ForecastWindow.pastHours) * 3600)...end)
                 .frame(height: 230)
                 HStack(spacing: 12) {
                     legend("Capteur (réel)", Theme.neutral)
@@ -406,7 +417,7 @@ enum ForecastAIRequest {
         // Justesse des algorithmes depuis le début de la journée (erreur moyenne en mg/dL par horizon).
         let start = Calendar.current.startOfDay(for: now)
         let samples = ForecastComparison.samples(readings: store.glucoseReadings, meals: store.insulinMeals, settings: settings,
-                                                 from: start, to: now) + LoopForecastLog.samples
+                                                 from: start, to: now, detectedMeals: store.detectedMeals) + LoopForecastLog.samples
         let stats = ForecastComparison.stats(samples, readings: store.glucoseReadings, from: start, to: now, now: now)
         var accuracy: [String: Any] = [:]
         for (source, s) in stats {
@@ -466,8 +477,8 @@ private struct LoopCurveSection: View {
     var body: some View {
         let time = { (d: Date) in d.formatted(date: .omitted, time: .shortened) }
         let curve = Self.official(now: now, settings: settings)
-        let points = (curve ?? Self.port(readings: readings, meals: meals, settings: settings, now: now, pilots: pilots))
-            .map { ForecastPilot.cut($0, pilots: pilots) }
+        let points = (curve ?? Self.port(readings: readings, meals: meals, settings: settings, now: now))
+            .map { ForecastPilot.cut($0) }
         Section {
             if let points, let first = points.first {
                 let digits = settings.glucoseUnit.fractionDigits
@@ -480,14 +491,15 @@ private struct LoopCurveSection: View {
                              foreground: Theme.neutral, background: Theme.neutralSoft)
                 }
                 .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 8, trailing: 12))
-                ForecastChart(points: points, mainLabel: "Loop", settings: settings)
+                ForecastChart(points: points, past: ForecastWindow.pastPoints(readings, now: now, unit: settings.glucoseUnit),
+                              mainLabel: "Loop", settings: settings)
                     .frame(height: 190)
             } else {
                 ContentUnavailableView("Pas de prévision de Loop", systemImage: "chart.line.uptrend.xyaxis",
                                        description: Text("Il faut une mesure du capteur de moins de 20 min."))
             }
         } header: {
-            Text((pilots ? "Pilote Loop · " : "") + "Loop · " + (pilots ? "6 h" : "3 h")
+            Text((pilots ? "Pilote Loop · " : "") + "Loop · 3 h"
                  + (points?.first.map { " · depuis \(time($0.date))" } ?? ""))
         } footer: {
             Text(curve != nil
@@ -506,15 +518,14 @@ private struct LoopCurveSection: View {
     }
 
     /// Même calcul repris dans Gluciprote, sur 4 h, toutes les 5 min.
-    static func port(readings: [GlucoseReading], meals: [Meal], settings: Settings, now: Date,
-                     pilots: Bool = false) -> [GlucoseForecast.Point]? {
+    static func port(readings: [GlucoseReading], meals: [Meal], settings: Settings, now: Date) -> [GlucoseForecast.Point]? {
         guard let sensor = GlucoseForecast.sensor(readings, now: now), let last = sensor.last else { return nil }
         let unit = settings.glucoseUnit.fromMgdl
         guard let loop = LoopForecast.run(
             sensor: sensor.map { (date: $0.date.timeIntervalSinceReferenceDate, mgdl: $0.mgdl) },
             meals: meals, sensitivity: settings.sensitivity / unit, carbRatio: { settings.carbRatio(at: $0) },
-            insulin: { settings.insulinCurve(at: $0) }, horizon: ForecastPilot.horizon(pilots: pilots)) else { return nil }
-        return (0...Int(ForecastPilot.horizon(pilots: pilots) / 300)).map { k in
+            insulin: { settings.insulinCurve(at: $0) }, horizon: ForecastPilot.horizon) else { return nil }
+        return (0...Int(ForecastPilot.horizon / 300)).map { k in
             let date = last.date.addingTimeInterval(Double(k) * 300)
             return GlucoseForecast.Point(date: date, value: (k == 0 ? last.mgdl : loop.value(at: date.timeIntervalSinceReferenceDate)) * unit)
         }
@@ -525,6 +536,7 @@ private struct TrioSection: View {
     let trio: TrioForecast
     let settings: Settings
     var pilots = false
+    var past: [GlucoseForecast.Point] = []
 
     var body: some View {
         let digits = settings.glucoseUnit.fractionDigits
@@ -538,10 +550,9 @@ private struct TrioSection: View {
             }
             .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 8, trailing: 12))
             VStack(alignment: .leading, spacing: 8) {
-                // Trio ne prévoit que 4 h par conception ; quand il ne pilote pas, coupé à 3 h comme les autres.
-                ForecastChart(points: ForecastPilot.cut(trio.points, pilots: pilots),
-                              curves: pilots ? trio.curves
-                                : trio.curves.map { TrioForecast.Curve(kind: $0.kind, points: ForecastPilot.cut($0.points, pilots: false)) },
+                // Trio prévoit 4 h par conception ; la fenêtre commune coupe à 3 h, pour tous les algorithmes.
+                ForecastChart(points: ForecastPilot.cut(trio.points), past: past,
+                              curves: trio.curves.map { TrioForecast.Curve(kind: $0.kind, points: ForecastPilot.cut($0.points)) },
                               mainLabel: "Trio", settings: settings)
                     .frame(height: 190)
                 ForecastLegend(curves: trio.curves)
@@ -568,6 +579,7 @@ private struct ComparisonSection: View {
     let meals: [Meal]
     let settings: Settings
     let now: Date
+    var detectedMeals: [DetectedMealInfo] = []
     @State private var period = Period.today
     @State private var computed: [ForecastComparison.Sample]?
     @State private var loopAvailable = false
@@ -616,8 +628,10 @@ private struct ComparisonSection: View {
         .task(id: now) {
             loopAvailable = LoopForecastLog.record(now: now)
             let (readings, meals, settings, from, to) = (readings, meals, settings, now.addingTimeInterval(-7 * 86400), now)
+            let detected = detectedMeals
             computed = await Task.detached(priority: .userInitiated) {
-                ForecastComparison.samples(readings: readings, meals: meals, settings: settings, from: from, to: to)
+                ForecastComparison.samples(readings: readings, meals: meals, settings: settings, from: from, to: to,
+                                           detectedMeals: detected)
             }.value
         }
     }

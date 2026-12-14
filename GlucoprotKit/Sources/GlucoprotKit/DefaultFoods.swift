@@ -94,7 +94,7 @@ enum DefaultFoods {
     static let addedIn31: Set<String> = Set(homeMade.map(\.name) + scannedProducts.map(\.name))
         .subtracting(addedIn310)
 
-    /// Aliments ajoutés en 3.10, saisis sur l'iPhone de l'utilisateur : proposés une fois, comme ceux de la 3.1.
+    /// Aliments ajoutés en 3.10, saisis sur l'iPhone de test : proposés une fois, comme ceux de la 3.1.
     static let addedIn310: Set<String> = [
         "Soupe de légumes (poireaux, carottes, pomme de terre)",
         "Bao (brioche vapeur farcie)",
@@ -104,10 +104,10 @@ enum DefaultFoods {
     /// Boissons ajoutées en 3.14 (vins, bières, alcools, cocktails, jus, sodas) : proposées une fois.
     static let addedIn314: Set<String> = Set(drinks.map(\.name))
 
-    /// Aliments enregistrés sur les iPhones de l'utilisateur et de l'utilisateur au 1er novembre 2026 : proposés une fois à tous.
+    /// Aliments enregistrés sur les iPhones de test au 1er novembre 2026 : proposés une fois à tous.
     static let addedIn316: Set<String> = Set(sharedProducts.map(\.name))
 
-    /// Aliments de l'iPhone de l'utilisateur au 3 novembre 2026 : proposés une fois à tous.
+    /// Aliments de l'iPhone de test au 3 novembre 2026 : proposés une fois à tous.
     static let addedIn317: Set<String> = Set(sharedProductsIn317.map(\.name))
     static let addedIn51: Set<String> = Set(sharedProductsIn51.map(\.name))
 
@@ -310,34 +310,34 @@ enum DefaultFoods {
         counted("Couscous viande et légumes", .platsMaison, unit: "portion", grams: 400, carbs: 62, protein: 34, kcal: 540),
         counted("Tajine de poulet aux légumes", .platsMaison, unit: "portion", grams: 400, carbs: 20, protein: 34, kcal: 420),
         counted("Tajine d'agneau aux pruneaux et amandes", .platsMaison, unit: "portion", grams: 400, carbs: 56, protein: 36, kcal: 740),
-        // Saisis sur l'iPhone de l'utilisateur : valeurs pour 100 g, reprises telles quelles.
+        // Saisis sur l'iPhone de test : valeurs pour 100 g, reprises telles quelles.
         scanned("Soupe de légumes (poireaux, carottes, pomme de terre)", .platsMaison, carbs: 3.2, protein: 0.6, kcal: 22, unit: "bol", unitGrams: 300),
         scanned("Bao (brioche vapeur farcie)", .platsMaison, carbs: 34, protein: 8.5, kcal: 225, salt: 0.9, unit: "bao", unitGrams: 120),
     ]
 
-    /// Aliments des iPhones de l'utilisateur et de l'utilisateur (1er novembre 2026). « Salade verte » : sel saisi à 18,3 g
+    /// Aliments des iPhones de test (1er novembre 2026). « Salade verte » : sel saisi à 18,3 g
     /// (erreur de scan), remplacé par celui de la laitue (Ciqual).
     private static let sharedProducts: [Food] = [
-        shared("Snickers ice cream", .transformes, carbs: 27, protein: 4.1, kcal: 271, salt: 0.17, satFat: 9.3, barcode: "5000159510271"),  // l'utilisateur
-        shared("Beurre doux gastronomique – Président", .transformes, carbs: 1, protein: 0.7, kcal: 745, salt: 0.03, satFat: 57, unit: "portion", unitGrams: 10, barcode: "3155251205500"),  // l'utilisateur
-        shared("Arachides Coques Grillées – Haudecoeur", .transformes, carbs: 12.9, protein: 24.4, kcal: 613, salt: 0.02, fat: 49.7, satFat: 7.7, barcode: "3276650120567"),  // l'utilisateur
-        shared("Tartiflette – Reflets de France", .transformes, carbs: 11, protein: 6.8, kcal: 163, salt: 0.73, fat: 9.9, satFat: 6, fiber: 1.6, barcode: "3245390181954"),  // l'utilisateur
-        shared("Salade verte", .transformes, carbs: 1, protein: 1.3, kcal: 16, salt: 0.03, fat: 0.3, satFat: 0.1, barcode: "00005081"),  // l'utilisateur
-        shared("Courgettes cuisinées", .legumes, carbs: 5, protein: 1.4, kcal: 88, salt: 1, fat: 6.6, satFat: 0.9, fiber: 0, serving: 150, tracking: .legume, barcode: "3580282110552"),  // l'utilisateur
-        shared("L'Ortolan Familial 330g - Marque – Fromagerie Milleret", .laitages, carbs: 0.22, protein: 18.7, kcal: 341, salt: 1.2, fat: 28, satFat: 18.9, unit: "portion", unitGrams: 30, tracking: .fromage, barcode: "3272320012231"),  // l'utilisateur
-        shared("Gourmand & Végétal Cassis-Myrtille – Andros", .transformes, carbs: 15.3, protein: 0.4, kcal: 89, salt: 0.07, fat: 2.9, satFat: 1.7, unit: "portion", unitGrams: 100, barcode: "3608580131700"),  // l'utilisateur
-        shared("La vache qui rit 17,5%MG", .laitages, carbs: 6.5, protein: 11, kcal: 232, salt: 1.7, fat: 18, satFat: 12, unit: "portion", unitGrams: 16, serving: 30, tracking: .fromage, barcode: "3073781192216"),  // l'utilisateur
+        shared("Snickers ice cream", .transformes, carbs: 27, protein: 4.1, kcal: 271, salt: 0.17, satFat: 9.3, barcode: "5000159510271"),
+        shared("Beurre doux gastronomique – Président", .transformes, carbs: 1, protein: 0.7, kcal: 745, salt: 0.03, satFat: 57, unit: "portion", unitGrams: 10, barcode: "3155251205500"),
+        shared("Arachides Coques Grillées – Haudecoeur", .transformes, carbs: 12.9, protein: 24.4, kcal: 613, salt: 0.02, fat: 49.7, satFat: 7.7, barcode: "3276650120567"),
+        shared("Tartiflette – Reflets de France", .transformes, carbs: 11, protein: 6.8, kcal: 163, salt: 0.73, fat: 9.9, satFat: 6, fiber: 1.6, barcode: "3245390181954"),
+        shared("Salade verte", .transformes, carbs: 1, protein: 1.3, kcal: 16, salt: 0.03, fat: 0.3, satFat: 0.1, barcode: "00005081"),
+        shared("Courgettes cuisinées", .legumes, carbs: 5, protein: 1.4, kcal: 88, salt: 1, fat: 6.6, satFat: 0.9, fiber: 0, serving: 150, tracking: .legume, barcode: "3580282110552"),
+        shared("L'Ortolan Familial 330g - Marque – Fromagerie Milleret", .laitages, carbs: 0.22, protein: 18.7, kcal: 341, salt: 1.2, fat: 28, satFat: 18.9, unit: "portion", unitGrams: 30, tracking: .fromage, barcode: "3272320012231"),
+        shared("Gourmand & Végétal Cassis-Myrtille – Andros", .transformes, carbs: 15.3, protein: 0.4, kcal: 89, salt: 0.07, fat: 2.9, satFat: 1.7, unit: "portion", unitGrams: 100, barcode: "3608580131700"),
+        shared("La vache qui rit 17,5%MG", .laitages, carbs: 6.5, protein: 11, kcal: 232, salt: 1.7, fat: 18, satFat: 12, unit: "portion", unitGrams: 16, serving: 30, tracking: .fromage, barcode: "3073781192216"),
         // Valeurs et tranche de 28 g corrigées par l'utilisateur après le 1er novembre.
-        shared("Pain 100% mie nature sans sucre ajouté – Harrys", .transformes, carbs: 45, protein: 6.9, kcal: 261, salt: 1, fat: 4.8, satFat: 0.4, fiber: 5, unit: "portion", unitGrams: 28, serving: 50, barcode: "3228857001118"),  // l'utilisateur
-        shared("Yaourts à la grecque nature – Auchan", .laitages, carbs: 3.4, protein: 3, kcal: 97, salt: 0.1, fat: 7.9, satFat: 5.1, fiber: 0.5, unit: "portion", unitGrams: 150, serving: 125, tracking: .laitage, barcode: "3596710461004"),  // l'utilisateur
-        shared("Perles de fruit Mangue – MYO BUBBLE TEA", .transformes, carbs: 21, protein: 0, kcal: 90, salt: 0.03, fat: 0, satFat: 0, fiber: 0, barcode: "7611883301004"),  // l'utilisateur
-        shared("6 wraps de blé – Auchan", .transformes, carbs: 55, protein: 9.4, kcal: 326, salt: 0.9, fat: 7.3, satFat: 0.9, fiber: 2.3, unit: "portion", unitGrams: 62, barcode: "3596710357307"),  // l'utilisateur
-        shared("Couenne de Porc Frite – Oriental Kitchen", .transformes, carbs: 0.5, protein: 70, kcal: 484, salt: 3.7, fat: 22.7, satFat: 7.7, barcode: "3447574401807"),  // l'utilisateur
-        shared("Ramen Korean Hot Chili Flavour Pocket Snack – Nissin Ramen", .transformes, carbs: 17.4847, protein: 3.22086, kcal: 130.368, salt: 1.84049, fat: 5.06135, satFat: 2.45399, unit: "portion", unitGrams: 65.2, barcode: "4016810470304"),  // l'utilisateur
-        shared("Snickers gold ice cream", .transformes, carbs: 40, protein: 6.25, kcal: 375, salt: 0.25, fat: 21.5, satFat: 10.5, unit: "pièce", unitGrams: 40, barcode: "5000159570565"),  // l'utilisateur
+        shared("Pain 100% mie nature sans sucre ajouté – Harrys", .transformes, carbs: 45, protein: 6.9, kcal: 261, salt: 1, fat: 4.8, satFat: 0.4, fiber: 5, unit: "portion", unitGrams: 28, serving: 50, barcode: "3228857001118"),
+        shared("Yaourts à la grecque nature – Auchan", .laitages, carbs: 3.4, protein: 3, kcal: 97, salt: 0.1, fat: 7.9, satFat: 5.1, fiber: 0.5, unit: "portion", unitGrams: 150, serving: 125, tracking: .laitage, barcode: "3596710461004"),
+        shared("Perles de fruit Mangue – MYO BUBBLE TEA", .transformes, carbs: 21, protein: 0, kcal: 90, salt: 0.03, fat: 0, satFat: 0, fiber: 0, barcode: "7611883301004"),
+        shared("6 wraps de blé – Auchan", .transformes, carbs: 55, protein: 9.4, kcal: 326, salt: 0.9, fat: 7.3, satFat: 0.9, fiber: 2.3, unit: "portion", unitGrams: 62, barcode: "3596710357307"),
+        shared("Couenne de Porc Frite – Oriental Kitchen", .transformes, carbs: 0.5, protein: 70, kcal: 484, salt: 3.7, fat: 22.7, satFat: 7.7, barcode: "3447574401807"),
+        shared("Ramen Korean Hot Chili Flavour Pocket Snack – Nissin Ramen", .transformes, carbs: 17.4847, protein: 3.22086, kcal: 130.368, salt: 1.84049, fat: 5.06135, satFat: 2.45399, unit: "portion", unitGrams: 65.2, barcode: "4016810470304"),
+        shared("Snickers gold ice cream", .transformes, carbs: 40, protein: 6.25, kcal: 375, salt: 0.25, fat: 21.5, satFat: 10.5, unit: "pièce", unitGrams: 40, barcode: "5000159570565"),
     ]
 
-    /// Aliments de l'iPhone de l'utilisateur au 3 novembre 2026. « Chou chinoi » : scan faux (47 g de glucides et 9 g de sel
+    /// Aliments de l'iPhone de test au 3 novembre 2026. « Chou chinoi » : scan faux (47 g de glucides et 9 g de sel
     /// pour 2 kcal), remplacé par le chou chinois pé-tsaï cru de Ciqual 2025 (code 20167).
     private static let sharedProductsIn317: [Food] = [
         shared("Chou chinois (pé-tsaï)", .legumes, carbs: 2.1, protein: 1.25, kcal: 16.4, salt: 0.023, fat: 0.2, satFat: 0.042, fiber: 0.73, serving: 150, tracking: .legume, barcode: "8712785501109"),
@@ -346,25 +346,25 @@ enum DefaultFoods {
         shared("Carotte, cuite", .legumes, carbs: 6.24, protein: 0.37, kcal: 33, salt: 0.11, fat: 0.2, satFat: 0.026, fiber: 3.43, serving: 150, tracking: .legume),
     ]
 
-    /// Aliments des iPhones de l'utilisateur et de l'utilisateur au 11 novembre 2026, ajoutés à celui qui ne les a pas.
+    /// Aliments des iPhones de test au 11 novembre 2026, ajoutés à celui qui ne les a pas.
     /// Doublons écartés (un seul gardé) : « Saint Albray » (même fromage que « Saint Albray - format familial »),
     /// « Carotte, cuite à l'eau » (doublon de « Carotte, cuite »), « Pomme de terre nouvelle ou primeur, cuite à
     /// l'eau » (mêmes valeurs que la pomme de terre de conservation, gardée car mangée par l'utilisateur).
     private static let sharedProductsIn51: [Food] = [
-        shared("Assortiment de Charcuterie – Pays Gourmand", .transformes, carbs: 1, protein: 14, kcal: 224, salt: 2.5, fat: 18, satFat: 6.5, fiber: 0, barcode: "26067148"),  // l'utilisateur
-        shared("Aubergine cuite", .legumes, carbs: 3.8, protein: 1, kcal: 34, salt: 0, fat: 0.3, satFat: 0.1, fiber: 1.9, serving: 150, tracking: .legume),  // l'utilisateur
-        shared("Courgette, chair et peau, cuite", .legumes, carbs: 1.4, protein: 0.93, kcal: 15.5, salt: 0.098, fat: 0.36, satFat: 0.1, fiber: 1.5, serving: 150, tracking: .legume),  // l'utilisateur ; Ciqual 20021
-        shared("Japanese mochi – Royal Family", .transformes, carbs: 71.0526, protein: 2.6316, kcal: 352.632, salt: 1.3158, fat: 7.8947, satFat: 5.2632, unit: "portion", unitGrams: 38, barcode: "4711931029515"),  // l'utilisateur
-        shared("Légume cuit", .legumes, carbs: 3.67, protein: 1.68, kcal: 28.7, salt: 0.11, fat: 0.3, satFat: 0.09, fiber: 2.6, serving: 150, tracking: .legume),  // l'utilisateur ; Ciqual 20499
-        shared("Nouilles Instantanées - Saveur Crevettes – Apollo", .transformes, carbs: 13, protein: 2.2, kcal: 95, salt: 0.7, fat: 3.5, satFat: 1.6, fiber: 0.9, unit: "portion", unitGrams: 389, serving: 85, barcode: "6091091000189"),  // l'utilisateur
-        shared("Nouilles udon sèches", .feculents, carbs: 80, protein: 10.5, kcal: 377, salt: 1.4, fat: 1.1, satFat: 0.2, barcode: "6977113304001"),  // l'utilisateur
-        shared("Oreo Cookies", .transformes, carbs: 72.4728, protein: 4.7065, kcal: 481.875, salt: 0.6793, fat: 19.5652, satFat: 6.519, fiber: 1.875, unit: "portion", unitGrams: 36.8, barcode: "7622201765286"),  // l'utilisateur
-        shared("Pomme de terre de conservation, sans peau, cuite à l'eau", .feculents, carbs: 15.4, protein: 1.81, kcal: 72.6, salt: 0.0063, fat: 0.25, fiber: 1.9, serving: 200, tracking: .legume),  // l'utilisateur ; Ciqual 4028
-        shared("Pralus", .transformes, carbs: 39, protein: 11, kcal: 611, salt: 0.15, fat: 46, satFat: 20, barcode: "3760085328723"),  // l'utilisateur
-        shared("Raclette graines de moutarde – Marque Repère", .laitages, carbs: 1.5, protein: 24, kcal: 345, salt: 1.7, fat: 27, satFat: 17, fiber: 0, serving: 30, tracking: .fromage, barcode: "3564706601130"),  // l'utilisateur
-        shared("Rillettes Bordeau Chesnel Format Familial – Savencia", .transformes, carbs: 0.4, protein: 16, kcal: 431, salt: 1.1, fat: 40.5, satFat: 15.2, barcode: "3024720020329"),  // l'utilisateur
-        shared("Salade ou chicorée frisée, crue", .legumes, carbs: 2.13, protein: 1.7, kcal: 26, salt: 0.11, fat: 0.3, satFat: 0.073, fiber: 4, serving: 150, tracking: .legume),  // l'utilisateur ; Ciqual 20012
-        shared("Cordon bleu de poulet – Maître CoQ", .transformes, carbs: 16, protein: 10, kcal: 232, salt: 1.3, fat: 14, satFat: 3.5, fiber: 0, barcode: "3230890014000"),  // l'utilisateur
+        shared("Assortiment de Charcuterie – Pays Gourmand", .transformes, carbs: 1, protein: 14, kcal: 224, salt: 2.5, fat: 18, satFat: 6.5, fiber: 0, barcode: "26067148"),
+        shared("Aubergine cuite", .legumes, carbs: 3.8, protein: 1, kcal: 34, salt: 0, fat: 0.3, satFat: 0.1, fiber: 1.9, serving: 150, tracking: .legume),
+        shared("Courgette, chair et peau, cuite", .legumes, carbs: 1.4, protein: 0.93, kcal: 15.5, salt: 0.098, fat: 0.36, satFat: 0.1, fiber: 1.5, serving: 150, tracking: .legume),  // Ciqual 20021
+        shared("Japanese mochi – Royal Family", .transformes, carbs: 71.0526, protein: 2.6316, kcal: 352.632, salt: 1.3158, fat: 7.8947, satFat: 5.2632, unit: "portion", unitGrams: 38, barcode: "4711931029515"),
+        shared("Légume cuit", .legumes, carbs: 3.67, protein: 1.68, kcal: 28.7, salt: 0.11, fat: 0.3, satFat: 0.09, fiber: 2.6, serving: 150, tracking: .legume),  // Ciqual 20499
+        shared("Nouilles Instantanées - Saveur Crevettes – Apollo", .transformes, carbs: 13, protein: 2.2, kcal: 95, salt: 0.7, fat: 3.5, satFat: 1.6, fiber: 0.9, unit: "portion", unitGrams: 389, serving: 85, barcode: "6091091000189"),
+        shared("Nouilles udon sèches", .feculents, carbs: 80, protein: 10.5, kcal: 377, salt: 1.4, fat: 1.1, satFat: 0.2, barcode: "6977113304001"),
+        shared("Oreo Cookies", .transformes, carbs: 72.4728, protein: 4.7065, kcal: 481.875, salt: 0.6793, fat: 19.5652, satFat: 6.519, fiber: 1.875, unit: "portion", unitGrams: 36.8, barcode: "7622201765286"),
+        shared("Pomme de terre de conservation, sans peau, cuite à l'eau", .feculents, carbs: 15.4, protein: 1.81, kcal: 72.6, salt: 0.0063, fat: 0.25, fiber: 1.9, serving: 200, tracking: .legume),  // Ciqual 4028
+        shared("Pralus", .transformes, carbs: 39, protein: 11, kcal: 611, salt: 0.15, fat: 46, satFat: 20, barcode: "3760085328723"),
+        shared("Raclette graines de moutarde – Marque Repère", .laitages, carbs: 1.5, protein: 24, kcal: 345, salt: 1.7, fat: 27, satFat: 17, fiber: 0, serving: 30, tracking: .fromage, barcode: "3564706601130"),
+        shared("Rillettes Bordeau Chesnel Format Familial – Savencia", .transformes, carbs: 0.4, protein: 16, kcal: 431, salt: 1.1, fat: 40.5, satFat: 15.2, barcode: "3024720020329"),
+        shared("Salade ou chicorée frisée, crue", .legumes, carbs: 2.13, protein: 1.7, kcal: 26, salt: 0.11, fat: 0.3, satFat: 0.073, fiber: 4, serving: 150, tracking: .legume),  // Ciqual 20012
+        shared("Cordon bleu de poulet – Maître CoQ", .transformes, carbs: 16, protein: 10, kcal: 232, salt: 1.3, fat: 14, satFat: 3.5, fiber: 0, barcode: "3230890014000"),
     ]
 
     /// Fiches fausses ou périmées déjà enregistrées sur un iPhone, corrigées à chaque lecture (les deux apps du
@@ -428,7 +428,7 @@ enum DefaultFoods {
         scanned("Gourmand & Végétal Brassé Cerise Griotte – Andros", .laitages, carbs: 15.1, protein: 0.4, kcal: 89, salt: 0.08, unit: "pot", unitGrams: 100, barcode: "3608580963479"),
         scanned("Gourmand & Végétal ferme fondant Nature – Andros", .laitages, carbs: 6.5, protein: 0.6, kcal: 73, salt: 0.08, unit: "pot", unitGrams: 100, barcode: "3608580055792"),
         scanned("Galette de maïs – Bio Village", .pains, carbs: 86, protein: 8.2, kcal: 394, salt: 0.35, unit: "galette", unitGrams: 10, barcode: "3564707102056"),
-        // Comptée en légumes : 1 portion = 200 g (choix de l'utilisateur, 29/10).
+        // Comptée en légumes : 1 portion = 200 g (choix de conception).
         scanned("Salade veggie", .transformes, carbs: 8, protein: 4.7, kcal: 179, salt: 0.69, serving: 200, tracking: .legume, barcode: "4056489277002"),
     ]
 

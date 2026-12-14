@@ -13,7 +13,7 @@ import Foundation
 
 // MARK: - Bolus automatiques
 
-/// Bolus automatiques (décision de l'utilisateur du 26/11/2026) : AUCUN, dans aucun mode, avec aucun algorithme. Seuls
+/// Bolus automatiques (décision de conception) : AUCUN, dans aucun mode, avec aucun algorithme. Seuls
 /// partent les bolus validés par l'utilisateur. Loop règle toujours la basale (basales temporaires) ; une correction
 /// qu'un algorithme aurait envoyée seule est proposée à valider. Variable seulement pour les tests.
 public enum AutomaticBolus {
@@ -24,7 +24,7 @@ public enum AutomaticBolus {
 /// l'utilisateur) : de nouveau permises le jour. La nuit (0 h – 6 h), jamais de hausse automatique
 /// (`NightAutomaticDosing`) ; baisses et coupures toujours permises. Une basale temporaire posée par l'utilisateur
 /// n'est jamais touchée.
-/// 30/11/2026 (l'utilisateur) : la hausse va jusqu'à 2 fois la basale programmée (et jamais au-dessus de la basale maximale
+/// Décision de conception : la hausse va jusqu'à 2 fois la basale programmée (et jamais au-dessus de la basale maximale
 /// de Loop), et aucune hausse quand l'insuline active dépasse 8 U.
 public enum AutomaticBasal {
     public static var raisesAllowed = true
@@ -33,7 +33,11 @@ public enum AutomaticBasal {
 
     /// Débit permis pour une hausse demandée (`rate` > `scheduled`). nil : aucune hausse permise (garder ou revenir au
     /// programme).
-    public static func cappedRaise(rate: Double, scheduled: Double, insulinOnBoard: Double?) -> Double? {
+    /// - Parameter noRaiseUntil: « Je mange », apéro (05/12/2026) : aucune hausse avant cette date (fin des 6 h de
+    ///   surveillance après l'apéro). Ne fait que restreindre : les autres plafonds restent appliqués après.
+    public static func cappedRaise(rate: Double, scheduled: Double, insulinOnBoard: Double?,
+                                   noRaiseUntil: Date? = nil, now: Date = Date()) -> Double? {
+        if let noRaiseUntil, now < noRaiseUntil { return nil }
         guard raisesAllowed, rate.isFinite, scheduled.isFinite, scheduled > 0, rate > scheduled else { return nil }
         guard let insulinOnBoard, insulinOnBoard.isFinite, insulinOnBoard <= insulinOnBoardLimit else { return nil }
         return min(rate, scheduled * maximumFactor)
@@ -64,7 +68,7 @@ public enum LoopMode: String, Codable, CaseIterable, Sendable, Identifiable {
     public var summary: String {
         if !AutomaticBolus.allowed && self != .open {
             return self == .closed
-                ? "Loop ajuste la basale toutes les 5 min (jusqu'à 2 fois la programmée, de 6 h à minuit). Corrections : envoi automatique à 210 ou plus (après un repas 5 U au plus, sinon 40 % et 2 U au plus), proposition de 190 à 209, suggestion en dessous. Repas habituels dosés par Loop en plusieurs fois. De 0 h à 6 h : coupure de basale et suggestions seulement."
+                ? "Loop ajuste la basale toutes les 5 min (jusqu'à 2 fois la programmée, de 6 h à minuit). Corrections : envoi automatique dès 190 (après un repas 5 U au plus, sinon 40 % et 2 U au plus), suggestion en dessous. Repas habituels dosés par Loop en plusieurs fois. De 0 h à 6 h : coupure de basale et suggestions seulement."
                 : "Loop ajuste la basale toutes les 5 min (jamais de hausse de 0 h à 6 h). Aucun bolus automatique : corrections et doses de repas te sont proposées, tu valides."
         }
         switch self {
@@ -86,7 +90,7 @@ public enum LoopMode: String, Codable, CaseIterable, Sendable, Identifiable {
             return ["Loop fait seul les petites corrections et te propose les doses de repas : c'est toi qui valides.",
                     "Tout se gère depuis le téléphone, dans Loop."]
         case .closed where !AutomaticBolus.allowed:
-            return ["Basale ajustée ; correction automatique à 210 ou plus, proposition de 190 à 209.",
+            return ["Basale ajustée ; correction automatique dès 190, sans validation.",
                     "Tout se gère depuis le téléphone, dans Loop."]
         case .closed:
             return ["Loop fait lui-même les bolus, repas compris ; au-delà de "
@@ -105,7 +109,7 @@ public enum LoopMode: String, Codable, CaseIterable, Sendable, Identifiable {
         case .closed:
             return AutomaticBolus.allowed
                 ? "Loop ajuste la basale et fait des bolus de correction automatiques. Tu fais toujours tes bolus de repas."
-                : "Loop ajuste la basale toutes les 5 min (jusqu'à 2 fois la programmée, de 6 h à minuit). Corrections : envoi automatique à 210 ou plus (après un repas 5 U au plus, sinon 40 % et 2 U au plus), proposition de 190 à 209, suggestion en dessous. Repas habituels dosés par Loop en plusieurs fois. De 0 h à 6 h : coupure de basale et suggestions seulement. Tu fais tes bolus de repas."
+                : "Loop ajuste la basale toutes les 5 min (jusqu'à 2 fois la programmée, de 6 h à minuit). Corrections : envoi automatique dès 190 (après un repas 5 U au plus, sinon 40 % et 2 U au plus), suggestion en dessous. Repas habituels dosés par Loop en plusieurs fois. De 0 h à 6 h : coupure de basale et suggestions seulement. Tu fais tes bolus de repas."
         }
     }
 
@@ -117,9 +121,11 @@ public enum LoopMode: String, Codable, CaseIterable, Sendable, Identifiable {
             return ["La basale est ajustée toutes les 5 min.",
                     "Bolus de repas : c'est toi qui les fais, dans Loop."]
         case .closed:
-            return [AutomaticBolus.allowed ? "Basale ajustée toutes les 5 min, corrections par petits bolus automatiques."
-                                           : "Basale ajustée. Correction automatique à 210 ou plus, proposition de 190 à 209.",
-                    "Bolus de repas : c'est toi qui les fais, dans Loop."]
+            // Point 36 : trois phrases, sans le détail des bolus automatiques quand ils sont interdits.
+            return AutomaticBolus.allowed
+                ? ["Basale ajustée toutes les 5 min, corrections par petits bolus automatiques.",
+                   "Bolus de repas : c'est toi qui les fais, dans Loop."]
+                : LoopModeTexts.closedBannerLines
         }
     }
 
@@ -272,6 +278,8 @@ public enum PumpPilot: String, Codable, CaseIterable, Sendable, Identifiable {
 public final class PumpPilotStore: @unchecked Sendable {
     public static let key = "loopv4.pumpPilot"
     public static let changedAtKey = "loopv4.pumpPilot.changedAt"
+    /// Instant où la pompe est passée de « pilotée par le PDM » à « pilotée par Gluciprote » (v98, 06/12/2026).
+    public static let gluciproteSinceKey = "loopv4.pumpPilot.gluciproteSince"
     /// Envoyée (centre de notifications par défaut) après un changement.
     public static let didChange = Notification.Name("LoopV4PumpPilotDidChange")
 
@@ -292,9 +300,28 @@ public final class PumpPilotStore: @unchecked Sendable {
         defaults.object(forKey: Self.changedAtKey) as? Date
     }
 
+    /// Début du pilotage actuel par Gluciprote, nil si le PDM pilote. Enregistré au moment du passage PDM vers
+    /// Gluciprote (`set`), jamais deviné après coup. Pompe déjà pilotée par Gluciprote avant la v98 (date inconnue) :
+    /// premier relevé de cette version, donc l'installation, pour ne jamais retirer une dose plus ancienne.
+    public func gluciproteSince(now: Date = Date()) -> Date? {
+        guard pilot == .loop else { return nil }
+        if let since = defaults.object(forKey: Self.gluciproteSinceKey) as? Date { return since }
+        defaults.set(now, forKey: Self.gluciproteSinceKey)
+        return now
+    }
+
     public func set(_ pilot: PumpPilot, now: Date = Date()) {
+        let previous = self.pilot
         defaults.set(pilot.rawValue, forKey: Self.key)
         defaults.set(now, forKey: Self.changedAtKey)
+        if pilot == .loop {
+            // Seul un vrai passage PDM vers Gluciprote déplace la date ; ré-enregistrer « Gluciprote » ne la touche pas.
+            if previous != .loop || defaults.object(forKey: Self.gluciproteSinceKey) == nil {
+                defaults.set(now, forKey: Self.gluciproteSinceKey)
+            }
+        } else {
+            defaults.removeObject(forKey: Self.gluciproteSinceKey)
+        }
         NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 
@@ -343,7 +370,7 @@ public enum AutomaticAlgorithm: String, Codable, CaseIterable, Sendable, Identif
         if !AutomaticBolus.allowed {
             switch self {
             case .loopOriginal:
-                return "La boucle éprouvée de Loop : elle ajuste la basale (basales temporaires). Ses corrections te sont proposées (en fermée, automatiques à 210 ou plus). Garde-fous : seuil de sécurité, débit maximal."
+                return "La boucle éprouvée de Loop : elle ajuste la basale (basales temporaires). Ses corrections te sont proposées (en fermée, automatiques dès 190). Garde-fous : seuil de sécurité, débit maximal."
             case .custom:
                 return "Ton algorithme : Loop ne fait que baisser ou couper la basale ; ses corrections te sont proposées, aucun bolus automatique."
             case .trio:
@@ -459,6 +486,18 @@ public struct LoopModeBanner: Equatable, Sendable {
     /// Vraie suspension de la pompe (changement de patch, alarme, ou suspension faite ailleurs que par le bouton) :
     /// Loop ne pilote plus rien. Le bouton devient « Reprendre la pompe » (04/12/2026).
     public var pumpSuspended: Bool = false
+    /// « Revenir en fermée » : boucle ouverte d'office par la garde capteur, retour immédiat au mode d'avant (nil sinon).
+    public var resumeButton: String? = nil
+
+    /// Boucle ouverte d'office par la garde capteur : ce que le bandeau dit à la place de « tout se gère depuis le PDM ».
+    public struct SensorGuardOpen: Equatable, Sendable {
+        public var silentMinutes: Int?
+        public var resumeAt: Date?
+        public var previousMode: LoopMode
+        public init(silentMinutes: Int?, resumeAt: Date?, previousMode: LoopMode) {
+            self.silentMinutes = silentMinutes; self.resumeAt = resumeAt; self.previousMode = previousMode
+        }
+    }
 
     public static let pumpSuspendedLine = "Pompe suspendue : Loop ne pilote plus rien"
     public static let resumePumpButton = "Reprendre la pompe"
@@ -468,12 +507,17 @@ public struct LoopModeBanner: Equatable, Sendable {
 
     public static func make(mode: LoopMode, pumpSimulated: Bool, automaticDeliveryAllowed: Bool,
                             cut: BasalCut?, now: Date, timeZone: TimeZone = .current,
-                            pumpSuspended: Bool = false) -> LoopModeBanner {
+                            pumpSuspended: Bool = false, sensorGuard: SensorGuardOpen? = nil) -> LoopModeBanner {
         let simulation = LoopModePolicy.isSimulation(mode, pumpSimulated: pumpSimulated,
                                                      automaticDeliveryAllowed: automaticDeliveryAllowed)
         let delivers = LoopModePolicy.deliversAutomatically(mode, pumpSimulated: pumpSimulated,
                                                             automaticDeliveryAllowed: automaticDeliveryAllowed)
         var lines = delivers ? mode.realDetails : mode.details
+        // Boucle ouverte par la garde capteur (point 21) : Loop pilote la pompe, la phrase sur le PDM serait fausse.
+        if mode == .open, let sensorGuard {
+            lines = [LoopModeTexts.sensorOpenLine(silentMinutes: sensorGuard.silentMinutes,
+                                                  resumeAt: sensorGuard.resumeAt, timeZone: timeZone)]
+        }
         // Rappel de la simulation : la pompe sur le PDM la dit déjà (une seule ligne).
         if pumpSimulated {
             lines.append(pumpSimulatedLine)
@@ -491,12 +535,13 @@ public struct LoopModeBanner: Equatable, Sendable {
                                 ? "Annuler la déclaration" : nil,
                               mode: mode, title: mode.title, badge: simulation ? "Simulation" : nil, lines: lines,
                               tint: mode.tint, cutButton: cutButton,
-                              cutActive: active || suspendedAlone, pumpSuspended: suspendedAlone)
+                              cutActive: active || suspendedAlone, pumpSuspended: suspendedAlone,
+                              resumeButton: mode == .open ? sensorGuard.map { LoopModeTexts.resumeButton($0.previousMode) } : nil)
     }
 
-    public static let pilotPrefix = "Piloté par : "
+    public static let pilotPrefix = LoopModeTexts.decisionsPrefix
 
-    /// Ligne qui dit qui pilote la pompe (algorithme, ou PDM) : elle se touche pour en changer.
+    /// Ligne qui dit d'où viennent les décisions (algorithme, ou PDM) : elle se touche pour en changer.
     public static func isPilotLine(_ line: String) -> Bool { line.hasPrefix(pilotPrefix) || line == pumpSimulatedLine }
 
     /// Texte lu par VoiceOver.
@@ -548,7 +593,7 @@ public struct BasalCutDuration: Hashable, Sendable, Identifiable {
 
 /// Comment la coupure est prise en compte.
 public enum BasalCutKind: String, Codable, Sendable {
-    /// Boucle ouverte, pompe simulée : L'utilisateur déclare avoir coupé sur le PDM ; Loop l'enregistre.
+    /// Boucle ouverte, pompe simulée : l'utilisateur déclare avoir coupé sur le PDM ; Loop l'enregistre.
     case declaration
     /// Semi-fermée ou fermée, pompe simulée : ordre de couper, que Loop ne peut qu'enregistrer ; à faire aussi sur
     /// le PDM.
@@ -782,11 +827,11 @@ public enum BasalCutPolicy {
     }
 }
 
-/// `<App Group>/Library/Application Support/LoopV4/basal-cuts.json` : coupures, 60 jours et 500 au plus.
+/// `<App Group>/Library/Application Support/LoopV4/basal-cuts.json` : coupures, 365 jours et 3 000 au plus.
 /// Une seule coupure en cours à la fois. Fichier illisible : mis de côté, aucune coupure connue.
 public final class BasalCutStore: @unchecked Sendable {
-    static let retentionDays = 60.0
-    static let maxCuts = 500
+    static let retentionDays = 365.0
+    static let maxCuts = 3_000
 
     public static var defaultURL: URL {
         GhostJournal.journalURL.deletingLastPathComponent().appendingPathComponent("basal-cuts.json")

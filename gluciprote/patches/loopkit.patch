@@ -579,3 +579,120 @@ index 290ac9b2e94b28b5fd3131f82c048959f474ad6f..b3245f77e612624a3af05da1e8211808
 +                                       peakActivityTime: preset.peakActivity, delay: preset.delay)
 +    }
 +}
+diff --git a/LoopKitUI/Charts/DoseChart.swift b/LoopKitUI/Charts/DoseChart.swift
+index ad30019d98af9875ca57d4eb3cb49dd089102a6e..ab4279373467b1d0985e63c6ccd93df82dd8e80a 100644
+--- a/LoopKitUI/Charts/DoseChart.swift
++++ b/LoopKitUI/Charts/DoseChart.swift
+@@ -15,6 +15,8 @@ fileprivate struct DosePointsCache {
+     let basalFill: [ChartPoint]
+     let bolus: [ChartPoint]
+     let highlight: [ChartPoint]
++    // GLUCIPROTE: basale programmée, tracée en pointillé (L8-T1).
++    let scheduled: [[ChartPoint]]
+ }
+ 
+ public class DoseChart: ChartProviding {
+@@ -49,6 +51,28 @@ public class DoseChart: ChartProviding {
+     public private(set) var endDate: Date?
+ 
+     private var doseChartCache: ChartPointsTouchHighlightLayerViewCache?
++
++    // GLUCIPROTE: aide de calcul de l'affichage (L8-T1). `netBasalUnitsPerHour` n'est pas touché : il sert au calcul.
++    /// Débit réellement envoyé en U/h : coupure = 0, basale temporaire ou programmée = son débit, jamais sous 0.
++    static func deliveredRate(of entry: DoseEntry) -> Double {
++        switch entry.type {
++        case .suspend:
++            return 0
++        case .basal, .tempBasal:
++            let rate = entry.unitsPerHour
++            return rate.isFinite ? max(0, rate) : 0
++        case .resume:
++            return max(0, entry.scheduledBasalRate?.doubleValue(for: DoseEntry.unitsPerHour) ?? 0)
++        case .bolus:
++            return 0
++        }
++    }
++
++    /// Basale programmée en U/h pendant la dose (nil si inconnue).
++    static func scheduledRate(of entry: DoseEntry) -> Double? {
++        guard let rate = entry.scheduledBasalRate?.doubleValue(for: DoseEntry.unitsPerHour), rate.isFinite, rate >= 0 else { return nil }
++        return rate
++    }
+ }
+ 
+ public extension DoseChart {
+@@ -66,7 +90,7 @@ public extension DoseChart {
+         let points = generateDosePoints(startDate: startDate)
+ 
+         let yAxisValues = ChartAxisValuesStaticGenerator.generateYAxisValuesUsingLinearSegmentStep(
+-            chartPoints: points.basal + points.bolus + doseDisplayRangePoints,
++            chartPoints: points.basal + points.scheduled.flatMap { $0 } + points.bolus + doseDisplayRangePoints,
+             minSegmentCount: 2,
+             maxSegmentCount: 3,
+             multiple: log(2) / 2,
+@@ -83,6 +107,14 @@ public extension DoseChart {
+         let lineModel = ChartLineModel(chartPoints: points.basal, lineColor: colors.insulinTint, lineWidth: 2, animDuration: 0, animDelay: 0)
+         let doseLine = ChartPointsLineLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, lineModels: [lineModel])
+ 
++        // GLUCIPROTE: basale programmée en pointillé.
++        let scheduledLine = ChartPointsLineLayer(
++            xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis,
++            lineModels: points.scheduled.map {
++                ChartLineModel(chartPoints: $0, lineColor: colors.insulinTint.withAlphaComponent(0.8), lineWidth: 1.5,
++                               animDuration: 0, animDelay: 0, dashPattern: [4, 3])
++            })
++
+         let doseArea = ChartPointsFillsLayer(
+             xAxis: xAxisLayer.axis,
+             yAxis: yAxisLayer.axis,
+@@ -136,6 +168,7 @@ public extension DoseChart {
+             doseChartCache?.highlightLayer,
+             doseArea,
+             doseLine,
++            scheduledLine,
+             bolusLayer
+         ]
+ 
+@@ -162,6 +195,7 @@ public extension DoseChart {
+         var basalFillPoints = [ChartPoint]()
+         var bolusPoints = [ChartPoint]()
+         var highlightPoints = [ChartPoint]()
++        var scheduledSegments = [[ChartPoint]]()
+         
+         for entry in doseEntries {
+             let time = entry.endDate.timeIntervalSince(entry.startDate)
+@@ -178,8 +212,9 @@ public extension DoseChart {
+                 let startX = ChartAxisValueDate(date: max(startDate, entry.startDate), formatter: dateFormatter)
+                 let endX = ChartAxisValueDate(date: entry.endDate, formatter: dateFormatter)
+                 let zero = ChartAxisValueInt(0)
+-                let rate = entry.netBasalUnitsPerHour
+-                let value = ChartAxisValueDoubleLog(actualDouble: rate, unitString: "U/hour", formatter: doseFormatter)
++                // GLUCIPROTE: débit réel envoyé (plus le débit net de la basale programmée, qui pouvait être négatif).
++                let rate = DoseChart.deliveredRate(of: entry)
++                let value = ChartAxisValueDoubleLog(actualDouble: rate, unitString: "U/h", formatter: doseFormatter)
+ 
+                 let valuePoints: [ChartPoint]
+ 
+@@ -189,7 +224,12 @@ public extension DoseChart {
+                         ChartPoint(x: endX, y: value)
+                     ]
+                 } else {
+-                    valuePoints = []
++                    // Coupée : 0 U/h, point touchable.
++                    valuePoints = [ChartPoint(x: startX, y: zero), ChartPoint(x: endX, y: zero)]
++                }
++                if let scheduled = DoseChart.scheduledRate(of: entry) {
++                    let scheduledValue = ChartAxisValueDoubleLog(actualDouble: scheduled, unitString: "U/h", formatter: doseFormatter)
++                    scheduledSegments.append([ChartPoint(x: startX, y: scheduledValue), ChartPoint(x: endX, y: scheduledValue)])
+                 }
+                 
+                 basalFillPoints += [ChartPoint(x: startX, y: zero)] + valuePoints + [ChartPoint(x: endX, y: zero)]
+@@ -203,7 +243,7 @@ public extension DoseChart {
+             }
+         }
+         
+-        let pointsCache = DosePointsCache(basal: basalPoints, basalFill: basalFillPoints, bolus: bolusPoints, highlight: highlightPoints)
++        let pointsCache = DosePointsCache(basal: basalPoints, basalFill: basalFillPoints, bolus: bolusPoints, highlight: highlightPoints, scheduled: scheduledSegments)
+         self.pointsCache = pointsCache
+         return pointsCache
+     }

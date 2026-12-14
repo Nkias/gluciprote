@@ -2,7 +2,7 @@
 //  AutoMealDosing.swift
 //  LoopV4Kit
 //
-//  Boucle fermée : dose de repas envoyée par Loop lui-même, en plusieurs fois (protocole validé par l'utilisateur le
+//  Boucle fermée : dose de repas envoyée par Loop lui-même, en plusieurs fois (protocole validé en conception le
 //  29/11/2026). Logique pure : rien ici ne commande la pompe.
 //
 //  - Semi-fermée : exactement le même déroulé, mais chaque envoi est une proposition à valider.
@@ -15,8 +15,8 @@
 //    5 U au plus par envoi, 15 min au moins entre deux envois, jamais plus que la dose estimée au total.
 //  - Arrêt : dose complète ; aucune montée dans l'heure (alerte « as-tu mangé ? ») ; 2 h écoulées ; et, côté Loop :
 //    repas saisi, bolus fait par l'utilisateur, « Je ne mange pas / plus tard ».
-//  Les verrous de sécurité, le plafond de 25 U sur 3 h et le verrou d'insuline active porté à 15 U (pendant le seul
-//  repas automatique, option B du 29/11/2026) sont vérifiés par Loop avant chaque envoi.
+//  Les verrous de sécurité, le plafond de 25 U sur 3 h et le verrou d'insuline active porté à 18 U (pendant le seul
+//  repas automatique, décision de conception) sont vérifiés par Loop avant chaque envoi.
 //
 
 import Foundation
@@ -42,6 +42,39 @@ public struct AutoMealEpisode: Codable, Equatable, Sendable, Identifiable {
     public var riseSeen: Bool
     public var ended: Date?
     public var endReason: AutoMealDosing.EndReason?
+    /// « Je mange » (05/12/2026) : type annoncé ; nil pour un repas automatique sans annonce (et les anciens fichiers).
+    public var announcedType: AnnouncedMealType?
+    /// Glucides enregistrés dans Loop par l'annonce (syncIdentifier), supprimés par « Je ne mange pas / plus tard ».
+    public var carbEntryID: UUID?
+    /// Fenêtre propre à l'épisode (3 h pour restaurant et fast-food) ; nil : `AutoMealDosing.window` (2 h).
+    public var window: TimeInterval?
+    /// Relecture finale (05/12/2026) : unités d'un repas automatique repris par « Je mange », comptées dans `sentUnits`
+    /// mais envoyées AVANT le départ de cet épisode (donc absentes des bolus lus depuis le départ). nil : aucune reprise.
+    public var takenOverUnits: Double?
+    /// R8a, 06/12/2026 : dernière saisie reprise, origine des deux délais renouvelés.
+    public var lastEntryAt: Date?
+    public var enteredMealDates: [Date]?
+    public var enteredCarbIDs: [UUID]?
+    /// Total confirmé par la pompe, distinct du total prudent incluant les envois incertains.
+    public var deliveredUnits: Double?
+    /// R10, 06/12/2026 : départ hors repas (montée ou repas détecté, fermée). Verrou d'insuline active général (8 U), aucune
+    /// montée « de pente » : seule une montée de 15 mg/dL compte, et il en faut une nouvelle pour chaque part.
+    public var offMeal: Bool?
+    /// Glycémie au moment du dernier envoi : repère de la nouvelle montée exigée pour la part suivante (hors repas).
+    public var lastSendGlucose: Double?
+    /// R10 : reste de la saisie au-delà du plafond d'épisode, jamais envoyé seul : à valider avec Face ID (écran Bolus).
+    public var surplusUnits: Double?
+    /// v98 (partie 6) : dose habituelle de départ, avant « Repas plus gros / plus petit » ; nil : jamais changée.
+    public var habitualUnits: Double?
+    /// v98 : date de l'entrée du journal « Je mange » (`announcedAt`) ; nil sans annonce (aucune mise à jour du journal).
+    public var journalDate: Date?
+    /// v98 : saisie détaillée reprise par l'épisode (identifiant du repas de Gluciprote, ou sa date à défaut) et ses glucides.
+    public var enteredMealID: String?
+    public var enteredCarbs: Double?
+    /// Point 59 : insuline active hors repas au début de l'épisode (L3-T2). nil : épisode ouvert avant la mise à jour.
+    public var startInsulinOnBoard: Double?
+    /// Point 59 : somme des glucides des vraies saisies reprises par l'épisode ; nil : aucune (ou valeur inconnue).
+    public var enteredCarbsSum: Double?
 
     public init(id: UUID = UUID(), moment: MealMoment, mealTime: Date, start: Date, estimatedUnits: Double,
                 baselineGlucose: Double) {
@@ -52,6 +85,7 @@ public struct AutoMealEpisode: Codable, Equatable, Sendable, Identifiable {
         self.estimatedUnits = estimatedUnits
         self.baselineGlucose = baselineGlucose
         self.sentUnits = 0
+        self.deliveredUnits = 0
         self.lastSend = nil
         self.parts = 0
         self.riseSeen = false
@@ -63,7 +97,105 @@ public struct AutoMealEpisode: Codable, Equatable, Sendable, Identifiable {
     public var remainingUnits: Double { max(0, estimatedUnits - sentUnits) }
 }
 
+/// Réglages nécessaires au calcul du point 59 depuis le chemin de reprise.
+public struct EnteredMealPricing: Equatable, Sendable {
+    public var target: Double
+    public var sensitivity: Double
+    public var currentInsulinOnBoard: Double?
+    public init(target: Double, sensitivity: Double, currentInsulinOnBoard: Double?) {
+        self.target = target
+        self.sensitivity = sensitivity
+        self.currentInsulinOnBoard = currentInsulinOnBoard
+    }
+}
+
+/// v98 : ce que la saisie détaillée change à un repas automatique en cours.
+public enum EnteredMealTakeover: Equatable {
+    case none
+    /// Total recalculé sur les glucides saisis (jamais un envoi immédiat : la suite part à la montée).
+    case retarget(AutoMealEpisode)
+    /// L'épisode s'arrête ; `warnHypo` : la prévision passe sous 70, conseil de sucre.
+    case stop(AutoMealDosing.EndReason, warnHypo: Bool)
+}
+
 public enum AutoMealDosing {
+    /// Clé stable d'une saisie : son identifiant, ou sa date quand l'ancien format n'en a pas.
+    public static func enteredKey(_ meal: MealRecord) -> String {
+        meal.id ?? String(meal.date.timeIntervalSince1970)
+    }
+
+    /// v98 : la saisie détaillée reprend l'épisode (total = glucides ÷ ratio, borné par `AutoMealCeiling.cap(maxBolus:)` ; l'excédent va dans `surplusUnits`, jamais envoyé seul).
+    /// Bolus maximum illisible : refus (`.none`, rien de plus n'est envoyé).
+    /// Repas retenu : le plus récent daté après `start − 60 s`, hors celui de l'annonce « Je mange ». Un repas modifié
+    /// recalcule le total ; supprimé ou plus petit que le déjà envoyé : arrêt. `minimumForecast` illisible : conseil de
+    /// sucre (dans le doute, comme « Je n'ai pas mangé »).
+    public static func takeOverEntered(episode: AutoMealEpisode, meals: [MealRecord], carbRatio: Double,
+                                       minimumForecast: Double?, maxBolus: Double?, now: Date,
+                                       pricing: EnteredMealPricing? = nil) -> EnteredMealTakeover {
+        guard episode.isActive else { return .none }
+        let warn = minimumForecast.map { $0 < 70 } ?? true
+        let candidate = meals
+            .filter { $0.date <= now.addingTimeInterval(60) && $0.date > episode.start.addingTimeInterval(-60)
+                && !AnnouncedMeal.ignoresMeal($0.date, episode: episode) }
+            .max { $0.date < $1.date }
+        guard let meal = candidate else {
+            if let known = episode.enteredMealID, !meals.contains(where: { enteredKey($0) == known }) {
+                return .stop(.mealRemoved, warnHypo: warn)
+            }
+            return .none
+        }
+        guard carbRatio.isFinite, carbRatio > 0, meal.carbs.isFinite, meal.carbs >= 0 else { return .none }
+        let key = enteredKey(meal)
+        if episode.enteredMealID == key, let known = episode.enteredCarbs, abs(known - meal.carbs) < 0.001 { return .none }
+        // Point 59 : avec les réglages (`pricing`), le total passe par `EnteredMealRemainderPolicy` (correction et insuline
+        // active du début de l'épisode). Sans eux (anciens appels), glucides ÷ ratio comme avant.
+        var total = meal.carbs / carbRatio
+        if let pricing {
+            let result = EnteredMealRemainderPolicy.compute(
+                carbs: meal.carbs, carbRatio: carbRatio, startGlucose: episode.baselineGlucose, target: pricing.target,
+                sensitivity: pricing.sensitivity, startInsulinOnBoard: episode.startInsulinOnBoard,
+                currentInsulinOnBoard: pricing.currentInsulinOnBoard, alreadySent: episode.sentUnits,
+                forecastMinimum: nil, maxBolus: maxBolus)
+            // Réglages ou insuline active illisibles : rien ne change (aucune insuline de plus).
+            guard result.reductionReason == nil || result.usedMissingStartValues else { return .none }
+            total = result.total
+        }
+        guard let split = AutoMealCeiling.split(total: total, maxBolus: maxBolus) else { return .none }
+        if split.capped - episode.sentUnits <= 0 { return .stop(.enteredSmaller, warnHypo: warn) }
+        var revised = episode
+        revised.estimatedUnits = split.capped
+        revised.surplusUnits = split.surplus > 0 ? split.surplus : nil
+        revised.enteredMealID = key
+        revised.enteredCarbs = meal.carbs
+        return .retarget(revised)
+    }
+
+    /// R8a, 06/12/2026 : saisie cumulative de l'épisode, dose totale avant déduction du déjà envoyé.
+    /// R10 : le total d'épisode est borné à `AutoMealCeiling.cap(maxBolus:)` ; le surplus n'est PAS envoyé seul
+    /// (`surplusUnits`, à valider avec Face ID). Plafond illisible : refus.
+    public static func incorporating(_ episode: AutoMealEpisode, totalUnits: Double, mealDate: Date,
+                                     carbEntryID: UUID, now: Date, maxBolus: Double?) -> AutoMealEpisode? {
+        guard episode.isActive, totalUnits.isFinite, totalUnits >= 0,
+              !(episode.enteredCarbIDs ?? []).contains(carbEntryID),
+              let split = AutoMealCeiling.split(total: totalUnits, maxBolus: maxBolus) else { return nil }
+        var result = episode
+        result.estimatedUnits = split.capped
+        result.surplusUnits = split.surplus > 0 ? split.surplus : nil
+        result.lastEntryAt = now
+        result.enteredMealDates = (result.enteredMealDates ?? []) + [mealDate]
+        result.enteredCarbIDs = (result.enteredCarbIDs ?? []) + [carbEntryID]
+        result.riseSeen = false
+        return result
+    }
+
+    /// Compte seulement les doses confirmées. Un ancien épisode dont le total est inconnu le reste.
+    public static func confirmingDelivery(_ episode: AutoMealEpisode, units: Double) -> AutoMealEpisode {
+        guard units.isFinite, units > 0 else { return episode }
+        var result = episode
+        result.deliveredUnits = episode.deliveredUnits.map { $0 + units }
+        return result
+    }
+
     public static let firstFraction = 0.4
     /// La 1re partie ne peut pas faire descendre sous ce seuil, même sans manger.
     public static let glucoseFloor = 100.0
@@ -76,17 +208,39 @@ public enum AutoMealDosing {
     public static let maximumStep = 5.0
     public static let stepSpacing: TimeInterval = 15 * 60
     /// Verrou d'insuline active pendant un repas automatique (au lieu de 8 U).
-    public static let mealInsulinOnBoardLimit = 15.0
+    public static let mealInsulinOnBoardLimit = 18.0
+    /// Verrou d'insuline active général (V4), seul valable pour un départ hors repas (R10) : jamais les 18 U du repas.
+    public static let generalInsulinOnBoardLimit = SafetyLocks.highIOBLimit
     /// Un bolus de cette taille dans `recentWindow` : l'utilisateur s'est occupé du repas.
     public static let recentBolusUnits = 2.0
     public static let recentWindow: TimeInterval = 90 * 60
     /// Une mesure plus ancienne ne compte pas pour la montée.
     static let freshGlucose: TimeInterval = 15 * 60
+    /// Bolus vus depuis le départ au-delà de ce qu'a envoyé le repas (+ cette marge) : l'utilisateur a fait un bolus.
+    public static let userBolusTolerance = 0.1
 
     public enum EndReason: String, Codable, Sendable {
         case complete, noRise, windowOver, mealEntered, userBolus, userStopped, refused
         /// « Envoyer le reste » touché (04/12/2026) : plus aucun envoi automatique pour ce repas.
         case remainderSent
+        /// v98 : la saisie détaillée reprise est plus petite que ce qui est déjà parti, ou supprimée.
+        case enteredSmaller, mealRemoved
+        /// 5e relecture : envoi du reste sans réponse de la pompe. L'épisode clos ainsi ne redevient JAMAIS proposable.
+        case uncertain
+
+        /// Une valeur inconnue (écrite par une version plus récente) est lue comme incertaine : jamais proposable.
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = EndReason(rawValue: raw) ?? .uncertain
+        }
+
+        /// Un épisode clos pour cette raison ne peut plus recevoir de reste.
+        public var blocksRemainder: Bool {
+            switch self {
+            case .mealEntered, .userBolus, .remainderSent, .uncertain, .complete: return true
+            default: return false
+            }
+        }
 
         /// En clair, pour le journal et les alertes.
         public var label: String {
@@ -99,6 +253,9 @@ public enum AutoMealDosing {
             case .userStopped: return "« Je ne mange pas / plus tard »"
             case .refused: return "envoi impossible"
             case .remainderSent: return "reste envoyé à ta demande"
+            case .enteredSmaller: return "repas saisi plus petit que ce qui est déjà parti"
+            case .mealRemoved: return "repas saisi supprimé"
+            case .uncertain: return "envoi non confirmé, à vérifier à la pompe"
             }
         }
     }
@@ -141,16 +298,64 @@ public enum AutoMealDosing {
         return false
     }
 
+    /// Montée de 15 mg/dL seulement (sans la pente), depuis `reference`. Mesure de moins de 15 min exigée.
+    public static func isRisingByDelta(reference: Double, glucose: [GlucosePoint], now: Date) -> Bool {
+        guard let last = glucose.filter({ $0.date <= now }).max(by: { $0.date < $1.date }),
+              now.timeIntervalSince(last.date) <= freshGlucose, last.mgdl.isFinite, reference.isFinite else { return false }
+        return last.mgdl - reference >= riseDelta
+    }
+
+    /// Une montée a-t-elle été vue depuis le départ ? Hors repas : +15 mg/dL depuis la glycémie de départ, jamais la pente
+    /// (un épisode démarré en pleine montée ne s'arrêterait sinon jamais sur « aucune montée »).
+    public static func riseSinceStart(_ episode: AutoMealEpisode, glucose: [GlucosePoint], now: Date) -> Bool {
+        episode.offMeal == true
+            ? isRisingByDelta(reference: episode.baselineGlucose, glucose: glucose, now: now)
+            : isRising(baseline: episode.baselineGlucose, glucose: glucose, now: now)
+    }
+
+    /// Bolus fait par l'utilisateur : `given` (bolus vus depuis départ − 60 s) dépasse ce que le repas a envoyé depuis
+    /// son départ. La part reprise d'un repas automatique précédent (`takenOverUnits`) est partie avant le départ : elle
+    /// n'est pas dans `given`, elle est donc retirée de `sentUnits` pour la comparaison (sinon un bolus manuel de cette
+    /// taille passerait inaperçu). Valeur illisible : toute la part est retirée (dans le doute, l'arrêt est plus facile).
+    public static func userBolused(given: Double, episode: AutoMealEpisode) -> Bool {
+        let takenOver = episode.takenOverUnits.map { $0.isFinite ? max(0, $0) : episode.sentUnits } ?? 0
+        return given > episode.sentUnits - takenOver + userBolusTolerance
+    }
+
+    /// Deuxième vague (restaurant, fast-food, entre 2 h et 3 h) : glycémie ≥ 180 ET pente sur 15 min ≥ +0,5 mg/dL/min,
+    /// mesure de moins de 15 min exigée.
+    public static func isSecondWave(glucose: [GlucosePoint], now: Date) -> Bool {
+        guard let last = glucose.filter({ $0.date <= now }).max(by: { $0.date < $1.date }),
+              now.timeIntervalSince(last.date) <= freshGlucose, last.mgdl.isFinite,
+              last.mgdl >= AnnouncedMeal.secondWaveGlucose,
+              let slope = SafetyLocks.glucoseSlope(glucose, over: slopeMinutes, at: now), slope.isFinite else { return false }
+        return slope >= AnnouncedMeal.secondWaveSlope
+    }
+
     /// Arrondi au pas de la pompe (0,05 U), vers le bas.
     public static func roundDown(_ value: Double) -> Double { CorrectionPolicy.roundDown(value) }
 
     /// Étape suivante d'un repas en cours (l'appelant note `riseSeen` quand `isRising` est vrai).
-    public static func next(_ episode: AutoMealEpisode, glucose: [GlucosePoint], now: Date) -> Step {
+    /// - Parameter timeZone: heure locale de la nuit (0 h – 6 h) : un épisode qui y entre se termine (aucun envoi la nuit,
+    ///   plutôt qu'un « envoi retenu » toutes les 30 min jusqu'à la fin de la fenêtre).
+    public static func next(_ episode: AutoMealEpisode, glucose: [GlucosePoint], now: Date,
+                            timeZone: TimeZone = .current) -> Step {
         guard episode.isActive else { return .wait }
         if episode.remainingUnits < CorrectionPolicy.pumpStep { return .end(.complete) }
-        let elapsed = now.timeIntervalSince(episode.start)
-        if elapsed >= window || elapsed < -60 { return .end(.windowOver) }
-        let rising = isRising(baseline: episode.baselineGlucose, glucose: glucose, now: now)
+        let elapsed = now.timeIntervalSince(episode.lastEntryAt ?? episode.start)
+        // Sans saisie : fenêtre historique, au plus 3 h. Avec saisie : 2 h depuis la dernière saisie.
+        let limit = episode.lastEntryAt == nil ? min(episode.window ?? window, AnnouncedMeal.secondWaveWindow) : window
+        if elapsed >= limit || elapsed < -60 { return .end(.windowOver) }
+        if NightWindow.contains(now, timeZone: timeZone) { return .end(.windowOver) }
+        let rising: Bool
+        if episode.offMeal == true {
+            // Hors repas : une nouvelle montée de 15 mg/dL depuis le dernier envoi (ou le départ) pour chaque part.
+            rising = isRisingByDelta(reference: episode.lastSendGlucose ?? episode.baselineGlucose, glucose: glucose, now: now)
+        } else if episode.lastEntryAt == nil, episode.announcedType?.hasSecondWave == true, elapsed >= AnnouncedMeal.secondWaveStart {
+            rising = isSecondWave(glucose: glucose, now: now)
+        } else {
+            rising = isRising(baseline: episode.baselineGlucose, glucose: glucose, now: now)
+        }
         if !rising {
             if !episode.riseSeen && elapsed >= noRiseTimeout { return .end(.noRise) }
             return .wait
@@ -161,7 +366,7 @@ public enum AutoMealDosing {
     }
 }
 
-// MARK: - « Envoyer le reste » (validé par l'utilisateur le 01/12/2026)
+// MARK: - « Envoyer le reste » (validé en conception)
 
 /// Taille du repas annoncée au moment d'envoyer le reste, par rapport au repas habituel.
 public enum AutoMealSize: String, CaseIterable, Identifiable, Sendable {

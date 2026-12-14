@@ -644,9 +644,9 @@ enum AnalysisBuilder {
             "legumes_portions_max": settings.vegetableMax,
             "sel_g_max": settings.saltMax,
             "graisses_saturees_g_max": round(CholesterolAnalysis.satFatMax(settings)),
-            "fibres_g": CholesterolAnalysis.fiberGoal,
+            "fibres_g": NutritionGoals.fiberGoal(settings),
         ]
-        if let needs = settings.energyNeeds { goals["kcal"] = round(needs.goal) }
+        if let kcal = NutritionGoals.calorieGoal(settings, now: .now) { goals["kcal"] = round(kcal) }
         return goals
     }
 

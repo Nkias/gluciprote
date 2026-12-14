@@ -122,7 +122,7 @@ final class InsulinLogTests: XCTestCase {
         XCTAssertEqual(LoopActionLog(fileURL: actionsURL).all.count, 1)
     }
 
-    func testCSVForFrenchSpreadsheets() {
+    func testCSVForFrenchTableurs() {
         let rows = InsulinLogRow.make(
             entries: [bolus("b1", 0, 10)],
             actions: [LoopAction(date: t0.addingTimeInterval(60), kind: .bolusValidated, mode: .semiClosed, simulated: true,
@@ -140,15 +140,15 @@ final class InsulinLogTests: XCTestCase {
         let scheduled = InsulinStatus.make(scheduledRate: 0.9, cut: nil, running: nil, lastBolus: bolus("b1", 5, 10),
                                            now: now, timeZone: paris)
         XCTAssertEqual(scheduled.basal, "Basale 0,9 U/h (programmée)")
-        XCTAssertEqual(scheduled.lastBolus, "Dernier bolus 10 U à 21:58")
+        XCTAssertEqual(scheduled.lastBolus, "Dernier bolus 21:58 · 10 U")
         let temp = InsulinLogEntry(id: "tb", date: t0, end: t0.addingTimeInterval(7200), kind: .tempBasal, rate: 0.45,
                                    declared: false)
         XCTAssertEqual(InsulinStatus.make(scheduledRate: 0.9, cut: nil, running: temp, lastBolus: nil, now: now,
                                           timeZone: paris),
-                       InsulinStatus(basal: "Basale 0,45 U/h (temporaire jusqu'à 23:53)", lastBolus: "Aucun bolus noté"))
+                       InsulinStatus(basal: "Basale 0,45 U/h (temporaire jusqu'à 23:53)", lastBolus: "Dernier bolus aucun aujourd'hui"))
         let yesterday = InsulinStatus.make(scheduledRate: nil, cut: nil, running: nil,
                                            lastBolus: bolus("b0", -23 * 60, 2), now: now, timeZone: paris)
-        XCTAssertEqual(yesterday.lastBolus, "Dernier bolus 2 U hier à 22:53")
+        XCTAssertEqual(yesterday.lastBolus, "Dernier bolus hier 22:53 · 2 U, aucun aujourd'hui")
         XCTAssertEqual(yesterday.basal, "Basale inconnue")
     }
 
@@ -168,5 +168,29 @@ final class InsulinLogTests: XCTestCase {
         XCTAssertEqual(deletable, ["stylo", "simu"])
         XCTAssertNil(rows.first { $0.id == "dose-stylo" }?.deletableBolusID(now: t0.addingTimeInterval(20 * 3600)))
         XCTAssertNil(rows.first { $0.id == "dose-stylo" }?.deletableBolusID(now: t0.addingTimeInterval(-60)))
+    }
+
+    // MARK: - Corrections d'après la pompe (v98, tâche 23)
+
+    func testCorrectionLineSummary() {
+        var plus = InsulinLogEntry(id: "verif-pompe-a", date: t0, kind: .pumpCorrection, units: 1.5, declared: false)
+        XCTAssertEqual(plus.summary, "Corrigée d'après la pompe : +1,5 U")
+        XCTAssertEqual(plus.origin, "Corrigée d'après la pompe")
+        let minus = InsulinLogEntry(id: "verif-pompe-b", date: t0, kind: .pumpCorrection, units: -1.5, declared: false)
+        XCTAssertEqual(minus.summary, "Corrigée d'après la pompe : \u{2212}1,5 U")
+        XCTAssertFalse(minus.summary.contains("\u{2014}"), "jamais de tiret cadratin")
+        plus.correctionUndone = true
+        XCTAssertEqual(plus.summary, "Corrigée d'après la pompe : +1,5 U (annulée)")
+        // La ligne de correction est rangée avec les bolus.
+        let rows = InsulinLogRow.make(entries: [plus], actions: [])
+        XCTAssertEqual(rows.first?.category, .bolus)
+    }
+
+    func testOldLogDecodesWithoutPump() throws {
+        let old = #"{"id":"b1","date":815000000,"kind":"bolus","units":2,"declared":true,"automatic":false}"#
+        let entry = try JSONDecoder().decode(InsulinLogEntry.self, from: Data(old.utf8))
+        XCTAssertNil(entry.pump)
+        XCTAssertNil(entry.correctionUndone)
+        XCTAssertEqual(entry.summary, "Bolus de 2 U")
     }
 }

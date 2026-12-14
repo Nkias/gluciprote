@@ -22,14 +22,16 @@ extension Store {
     static var isStandaloneApp: Bool { Bundle.main.bundleIdentifier == "fr.webup.glucoprot" }
 
     static var fileDate: Date? {
-        (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
+        // Le journal d'ajouts (`AppendJournal`) compte : l'autre app y ajoute des glycémies sans toucher au fichier.
+        [fileURL, journalURL].compactMap {
+            (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date
+        }.max()
     }
 
     /// Relit le fichier si l'autre app l'a modifié depuis notre dernier passage.
     func reloadIfChanged() {
         guard let date = Self.fileDate, date > lastSync ?? .distantPast,
-              let data = try? Data(contentsOf: Self.fileURL),
-              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data)
+              let snapshot = Self.loadSnapshot()
         else { return }
         apply(snapshot)
         lastSync = date

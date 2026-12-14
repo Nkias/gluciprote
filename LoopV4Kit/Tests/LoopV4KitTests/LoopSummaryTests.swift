@@ -21,7 +21,7 @@ final class LoopSummaryTests: XCTestCase {
     func testBlocksInOrder() {
         let summary = LoopSummary.make(input(), timeZone: paris)
         XCTAssertEqual(summary.blocks.map(\.title), ["BOUCLE", "INSULINE", "GLUCIDES", "APPAREILS"])
-        XCTAssertEqual(summary.blocks[0].rows.map(\.label), ["Pompe pilotée par", "Dernière boucle"])
+        XCTAssertEqual(summary.blocks[0].rows.map(\.label), ["Pompe commandée par", "Dernière boucle"])
         XCTAssertEqual(summary.blocks[1].rows.map(\.label), ["Insuline active", "Basale", "Dernier bolus", "Aujourd'hui"])
         XCTAssertEqual(summary.blocks[2].rows.map(\.label), ["Glucides actifs", "Dernier repas"])
         XCTAssertEqual(summary.blocks[3].rows.map(\.label), ["Capteur", "Réservoir", "Fin du patch"])
@@ -35,7 +35,7 @@ final class LoopSummaryTests: XCTestCase {
             XCTAssertEqual(found?.value, "—", label)
         }
         XCTAssertEqual(row(summary, "INSULINE", "Dernier bolus")?.value, "Aucun bolus noté")
-        XCTAssertEqual(row(summary, "BOUCLE", "Pompe pilotée par")?.value, "PDM ou app Medtrum")
+        XCTAssertEqual(row(summary, "BOUCLE", "Pompe commandée par")?.value, "PDM ou app Medtrum")
     }
 
     func testOldLoopIsWarning() {
@@ -105,5 +105,36 @@ final class LoopSummaryTests: XCTestCase {
         XCTAssertEqual(row(soon, "APPAREILS", "Fin du patch")?.isWarning, true)
         let past = LoopSummary.make(input { $0.patchEnd = now.addingTimeInterval(-60) }, timeZone: paris)
         XCTAssertEqual(row(past, "APPAREILS", "Fin du patch")?.value, "dépassée")
+    }
+
+    // MARK: - L6-T4 : une seule source pour la basale du jour, L6-T2 : repas en tête
+
+    @MainActor func testTodayBasalIsTheSameAsTheLogTotal() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        let dayStart = calendar.startOfDay(for: now)
+        let at = dayStart.addingTimeInterval(12 * 3600)
+        // Basale programmée 1 U/h, basale temporaire à 0 U/h de 2 h à 3 h : 12 h - 1 h = 11 U à midi.
+        let cut = InsulinLogEntry(id: "c", date: dayStart.addingTimeInterval(2 * 3600), end: dayStart.addingTimeInterval(3 * 3600),
+                                  kind: .tempBasal, rate: 0, declared: false)
+        let summary = LoopSummary.todayBasal(entries: [cut], now: at, scheduledRate: { _ in 1 })
+        XCTAssertNotNil(summary)
+        let previous = InsulinLogViewModel.scheduledBasalRate
+        InsulinLogViewModel.scheduledBasalRate = { _ in 1 }
+        defer { InsulinLogViewModel.scheduledBasalRate = previous }
+        let log = InsulinLogViewModel.totals(entries: [cut], now: at)[dayStart]
+        XCTAssertEqual(log?.contains("basale \(LoopActions.number(summary ?? -1)) U"), true)
+        XCTAssertEqual(summary ?? -1, 11, accuracy: 0.01)
+    }
+
+    func testTodayBasalUnknownWithoutSchedule() {
+        XCTAssertNil(LoopSummary.todayBasal(entries: [], now: now, scheduledRate: { _ in nil }))
+    }
+
+    func testMealLinesCarriedToSummary() {
+        let line = MealDayStatus.Line(text: "Petit-déjeuner : aucun repas saisi, aucun bolus", tone: .orange)
+        let summary = LoopSummary.make(input { $0.mealLines = [line]; $0.mealSummary = "Repas saisis : aucun" }, timeZone: paris)
+        XCTAssertEqual(summary.mealLines, [line])
+        XCTAssertEqual(summary.mealSummary, "Repas saisis : aucun")
     }
 }

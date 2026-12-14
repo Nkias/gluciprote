@@ -3,7 +3,7 @@ import Foundation
 // Habitudes de repas (spec § 4 et § 4 bis) : heure habituelle, quantité basse et montée habituelle,
 // par moment et par type de jour. Fonctions pures.
 
-/// Type de jour : L'utilisateur travaille en semaine, mange parfois plus tard le week-end et les jours fériés.
+/// Type de jour : l'utilisateur travaille en semaine, mange parfois plus tard le week-end et les jours fériés.
 public enum DayKind: String, Codable, Equatable, Sendable, CaseIterable {
     case workday, weekend
 

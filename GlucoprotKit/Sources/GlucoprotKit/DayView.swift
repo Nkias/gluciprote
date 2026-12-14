@@ -189,10 +189,12 @@ private struct DaySummary: View {
     @State private var dayHealth = DayHealth()
     /// Bolus faits dans Loop ce jour-là sans repas de Gluciprote (`CorrectionBoluses`).
     @State private var loopOnlyBoluses: [InsulinDelivery] = []
+    /// Repas notés dans Loop avec leur dose (L4-T3, point 20) : ni « Bolus de correction », ni oubliés du total.
+    @State private var loopMeals: [LoopAnnouncedMeal] = []
     /// Bolus faits à part, rattachés à un repas enregistré à 0 U (35 min), par repas.
     @State private var attachedBoluses: [UUID: [InsulinDelivery]] = [:]
     /// Bolus de correction faits dans Loop : ajoutés à l'insuline du jour (les repas n'en comptent que leur bolus).
-    private var correctionUnits: Double { CorrectionBoluses.totalUnits(loopOnlyBoluses) }
+    private var correctionUnits: Double { CorrectionBoluses.totalUnits(loopOnlyBoluses) + loopMeals.reduce(0) { $0 + $1.units } }
 
     var body: some View {
         let meals = store.meals(on: day)
@@ -212,7 +214,7 @@ private struct DaySummary: View {
                     background: Theme.proteinSoft,
                     over: status.isAboveGoal
                 )
-                CaloriesCard(totals: totals, needs: settings.energyNeeds)
+                CaloriesCard(totals: totals, goal: NutritionGoals.calorieGoal(settings, now: .now))
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
@@ -235,6 +237,7 @@ private struct DaySummary: View {
                                active: scenePhase == .active)) {
             guard let loop, settings.tracksGlucose else {
                 loopOnlyBoluses = []
+                loopMeals = []
                 attachedBoluses = [:]
                 return
             }
@@ -249,8 +252,13 @@ private struct DaySummary: View {
             let attached = CorrectionBoluses.attached(deliveries: deliveries, meals: store.meals, links: links)
             let attachedIDs = Set(attached.values.flatMap { $0 }.map(\.id))
             attachedBoluses = attached
-            loopOnlyBoluses = CorrectionBoluses.unmatched(deliveries: deliveries, meals: store.meals, links: links)
+            let free = CorrectionBoluses.unmatched(deliveries: deliveries, meals: store.meals, links: links)
                 .filter { $0.start >= start && $0.start < end && !attachedIDs.contains($0.id) }
+            let entries = await loop.loopCarbEntries(since: start.addingTimeInterval(-LoopAnnouncedMeals.before))
+            let paired = LoopAnnouncedMeals.pair(boluses: free, entries: entries.filter { $0.date < end },
+                                                 linkedEntryIDs: LoopMealLog.links.carbEntries)
+            loopMeals = paired.meals
+            loopOnlyBoluses = paired.remaining
         }
 
         if settings.tracksCholesterol {
@@ -402,7 +410,7 @@ private struct DaySummary: View {
 
         ActivityDaySection(activity: dayHealth.activity)
 
-        if meals.isEmpty && loopOnlyBoluses.isEmpty {
+        if meals.isEmpty && loopOnlyBoluses.isEmpty && loopMeals.isEmpty {
             Section("Repas") {
                 Text("Aucun repas enregistré.")
                     .foregroundStyle(.secondary)
@@ -458,6 +466,16 @@ private struct DaySummary: View {
                             .textCase(nil)
                     }
                 }
+            }
+        }
+
+        if !loopMeals.isEmpty {
+            Section {
+                ForEach(loopMeals) { LoopAnnouncedMealRow(meal: $0) }
+            } header: {
+                Text("Repas notés dans Loop")
+            } footer: {
+                Text("Faits dans Loop (« Je mange » ou saisie), sans repas dans Gluciprote. Leur dose compte dans l'insuline du jour.")
             }
         }
 
@@ -570,7 +588,7 @@ private struct MealRow: View {
     /// Le repas avec ses bolus rattachés, pour la ligne glycémie / glucides / bolus.
     private var shownMeal: Meal {
         var copy = meal
-        if meal.bolus <= 0 { copy.bolus = CorrectionBoluses.totalUnits(attached) }
+        if meal.automaticEpisodeID == nil, meal.bolus <= 0 { copy.bolus = CorrectionBoluses.totalUnits(attached) }
         return copy
     }
 
@@ -591,7 +609,7 @@ private struct MealRow: View {
                 // Glycémie, glucides et bolus côte à côte, puis la glycémie 2 h après (demande du 18/11/2026).
                 if settings.tracksGlucose {
                     MealCorrelationLine(meal: shownMeal, readings: readings, settings: settings)
-                    if meal.bolus <= 0, !attached.isEmpty {
+                    if meal.automaticEpisodeID == nil, meal.bolus <= 0, !attached.isEmpty {
                         Text("Bolus fait à part dans Loop, rattaché : " + attached.map {
                             "\($0.units.fr(2)) U à \($0.start.formatted(date: .omitted, time: .shortened))"
                         }.joined(separator: ", "))
@@ -676,7 +694,7 @@ private struct GoalCard: View {
 /// Calories du jour, comparées à l'objectif du profil. Touchée, elle ouvre la taille et le poids.
 private struct CaloriesCard: View {
     let totals: DayTotals
-    let needs: EnergyNeeds?
+    let goal: Double?
     @State private var showingProfile = false
 
     var body: some View {
@@ -702,18 +720,18 @@ private struct CaloriesCard: View {
         GoalCard(
             title: "Calories",
             value: "\(totals.hasUnknownKcal ? "≥ " : "")\(totals.kcal.fr(0))",
-            goal: needs.map { "sur \($0.goal.fr(0)) kcal" } ?? "kcal",
-            progress: needs.map { totals.kcal / $0.goal },
-            message: needs.map(message) ?? "Touche ici pour renseigner ta taille, ton poids, ton année de naissance et ton sexe, et avoir un objectif.",
+            goal: goal.map { "sur \($0.fr(0)) kcal" } ?? "kcal",
+            progress: goal.map { totals.kcal / $0 },
+            message: goal.map(message) ?? "Touche ici pour renseigner ta taille, ton poids, ton année de naissance et ton sexe, et avoir un objectif.",
             foreground: Theme.kcal,
             background: Theme.kcalSoft,
-            over: needs.map { totals.kcal > $0.goal * 1.05 } ?? false,
+            over: goal.map { totals.kcal > $0 * 1.05 } ?? false,
             icon: .eaten
         )
     }
 
-    private func message(_ needs: EnergyNeeds) -> String {
-        let left = needs.goal - totals.kcal
+    private func message(_ goal: Double) -> String {
+        let left = goal - totals.kcal
         if left >= 0 {
             return "Encore \(left.fr(0)) kcal avant ton objectif."
         }

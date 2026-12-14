@@ -245,7 +245,10 @@ extension ForecastAlert {
         } else if let correction = sorted.last(where: {
             $0.carbs < 1 && $0.bolus >= 1
                 && $0.date <= now.addingTimeInterval(-3600) && $0.date >= now.addingTimeInterval(-150 * 60)
-        }), let before = glucose(at: correction.date) ?? correction.glucose, before >= 180 * mgdl, g >= before - 10 * mgdl {
+        }),
+                  // R11 (06/12/2026, 13 h) : un repas pris APRÈS la correction explique la hausse, pas de jugement.
+                  !sorted.contains(where: { $0.carbs >= 5 && $0.date > correction.date }),
+                  let before = glucose(at: correction.date) ?? correction.glucose, before >= 180 * mgdl, g >= before - 10 * mgdl {
             reason = "La correction de \(correction.bolus.fr(1)) U à \(correction.date.formatted(date: .omitted, time: .shortened)) n'a pas fait baisser : \(fmt(before)) → \(fmt(g))."
         }
         guard let reason else { return nil }

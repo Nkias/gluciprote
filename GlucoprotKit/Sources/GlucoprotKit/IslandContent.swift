@@ -111,7 +111,11 @@ enum IslandContent {
     /// Part écoulée de la journée en heure murale (8 h → 1/3, même les jours de changement d'heure).
     private static func dayFraction(_ now: Date, calendar: Calendar) -> Double {
         let parts = calendar.dateComponents([.hour, .minute, .second], from: now)
-        let seconds = Double((parts.hour ?? 0) * 3600 + (parts.minute ?? 0) * 60 + (parts.second ?? 0))
+        // Calcul découpé : la forme en une ligne dépasse le délai d'analyse de Xcode 26.6.
+        let hours: Int = parts.hour ?? 0
+        let minutes: Int = parts.minute ?? 0
+        let secs: Int = parts.second ?? 0
+        let seconds = Double(hours * 3600 + minutes * 60 + secs)
         return min(max(seconds / 86_400, 0), 1)
     }
 

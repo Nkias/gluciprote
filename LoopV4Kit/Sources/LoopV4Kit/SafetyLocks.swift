@@ -11,8 +11,8 @@ public enum NightWindow {
     }
 }
 
-/// Nuit (0 h – 6 h, heure locale) quand Loop pilote la pompe : aucune hausse AUTOMATIQUE de la basale (règle de
-/// l'utilisateur, 26/11/2026). Basale temporaire automatique seulement au plus égale à la programmée (baisse, coupure,
+/// Nuit (0 h – 6 h, heure locale) quand Loop pilote la pompe : aucune hausse AUTOMATIQUE de la basale (règle
+/// retenue). Basale temporaire automatique seulement au plus égale à la programmée (baisse, coupure,
 /// retour au programme). Ce que l'utilisateur décide ou a programmé n'est pas concerné.
 public enum NightAutomaticDosing {
     private static let epsilon = 1e-9
@@ -35,7 +35,8 @@ public enum SafetyLocks {
     static let staleMinutes = 15.0           // V5 : > 15 min
     static let sensorJump = 40.0             // V6 : saut > 40 mg/dL en 5 min (tolérance 7 min)
     static let reservoirLimit = 10.0         // V7 : < 10 U
-    static let alcoholHours = 12.0           // V10 : 12 h après un verre
+    // V10 (alcool, 12 h après un verre) supprimé, décision de conception : il bloquait toutes les doses
+    // automatiques. Le cas `.alcohol` reste seulement pour relire les anciens journaux ; il n'est plus jamais actif.
 
     /// Verrous actifs, dans l'ordre de `SafetyLock.allCases`.
     public static func active(for input: GhostInput) -> [SafetyLock] {
@@ -77,8 +78,7 @@ public enum SafetyLocks {
             case .night:
                 return NightWindow.contains(now, timeZone: input.timeZone)
             case .alcohol:
-                guard let drink = input.lastAlcohol else { return false }
-                return now.timeIntervalSince(drink) < alcoholHours * 3600
+                return false   // V10 supprimé le 05/12/2026
             }
         }
     }
@@ -174,7 +174,7 @@ extension LiveLocks {
 // MARK: - Verrous en clair, avec leurs valeurs (01/12/2026)
 
 public extension SafetyLocks {
-    /// Verrous qu'on peut passer pour une dose de REPAS acceptée explicitement (décision de l'utilisateur du 01/12/2026).
+    /// Verrous qu'on peut passer pour une dose de REPAS acceptée explicitement (décision de conception).
     /// Jamais : pompe incertaine (V7, une dose est peut-être déjà partie), nuit (V9), ni bolus en cours (vérifié à part).
     static let overridableForMeals: Set<SafetyLock> = [.lowGlucose, .lowPrediction, .falling, .highIOB, .staleGlucose,
                                                        .unreliableSensor, .activity, .alcohol]
@@ -204,6 +204,11 @@ public extension SafetyLocks {
                 return "insuline active \(n((input.insulinOnBoard * 10).rounded() / 10)) U (limite \(n(highIOBLimit)) U)"
             case .staleGlucose:
                 return "dernière mesure il y a " + (last.map { "\(Int(now.timeIntervalSince($0.date) / 60)) min" } ?? "longtemps")
+            case .pumpUncertain:
+                if input.bolusInProgress, let units = input.bolusInProgressUnits, let start = input.bolusInProgressStart {
+                    return BolusInProgress.text(units: units, start: start, timeZone: timeZone)
+                }
+                return lock.label
             default:
                 return lock.label
             }

@@ -342,9 +342,12 @@ struct MealRowView: View {
             if let forecast = row.forecast, let review = row.review {
                 comparison(forecast, review)
                 gaps(review)
+                notes(MealReview.notes(forecast: forecast, review: review, given: row.ghostDoses, blockers: row.blockers))
                 Text(sentence(review.analysis)).font(.subheadline).italic()
             } else if let meal = row.entered {
-                Text("Repas saisi à \(t(meal.date)) (\(GhostStyle.n(meal.carbs)) g), ni prévu ni repéré par le fantôme.")
+                Text(GhostAnnouncedMeals.isAnnounced(meal)
+                     ? GhostAnnouncedMeals.rowText(meal, time: t(meal.date)) + ", ni prévu ni repéré par le fantôme."
+                     : "Repas saisi à \(t(meal.date)) (\(GhostStyle.n(meal.carbs)) g), ni prévu ni repéré par le fantôme.")
                     .font(.subheadline)
                 Text("Doses réelles \(GhostStyle.units(row.realUnits)) ; données par le fantôme \(GhostStyle.units(row.ghostUnits)).")
                     .font(.caption).foregroundStyle(.secondary)
@@ -377,13 +380,14 @@ struct MealRowView: View {
         Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
             GridRow {
                 Text("")
-                Text("Fantôme").font(.caption.weight(.semibold)).foregroundStyle(GhostStyle.ghost)
+                Text("Prévision du fantôme").font(.caption.weight(.semibold)).foregroundStyle(GhostStyle.ghost)
                 Text("Réel").font(.caption.weight(.semibold))
             }
             line("Heure", "prévue " + t(f.expectedStart),
                  r.entered(t) ?? r.riseStart.map { "montée " + t($0) } ?? "—")
             line("Glucides", GhostStyle.n(f.estimatedCarbs) + " g estimés",
-                 r.enteredCarbs.map { GhostStyle.n($0) + " g saisis" } ?? "non saisi")
+                 r.enteredCarbs.map { GhostStyle.n($0) + (row.entered.map(GhostAnnouncedMeals.isAnnounced) == true
+                                                           ? " g estimés (Je mange)" : " g saisis") } ?? "non saisi")
             line("Donné", given(row.ghostDoses, total: r.ghostUnits), GhostStyle.units(r.realUnits))
             line("Prévu", doses(f.plannedDoses), "")
             if f.expectedGlucose.isEmpty {
@@ -393,6 +397,17 @@ struct MealRowView: View {
                     line("+\(GhostStyle.n(c.minutes)) min", mgdl(c.expected), mgdl(c.actual))
                 }
             }
+        }
+        .font(.caption)
+    }
+
+    /// Hypothèses, doses prévues et données, origine de l'écart, hypo prévue (lot 11).
+    private func notes(_ n: MealForecastNotes) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(n.title).foregroundStyle(GhostStyle.ghost)
+            if let doses = n.doses { Text(doses) }
+            if let origin = n.gapOrigin { Text(origin) }
+            if let hypo = n.hypo { Text(hypo).foregroundStyle(.orange) }
         }
         .font(.caption)
     }
@@ -943,9 +958,9 @@ enum SettingsText {
     static var frozen: [String] {
         let n = MealReview.number
         return [
-            "Verrous V1 à V10 (glycémie < \(n(SafetyLocks.lowGlucoseLimit)), prévision < \(n(SafetyLocks.lowPredictionLimit)), "
+            "Verrous V1 à V9 (glycémie < \(n(SafetyLocks.lowGlucoseLimit)), prévision < \(n(SafetyLocks.lowPredictionLimit)), "
                 + "baisse rapide, insuline active > \(n(SafetyLocks.highIOBLimit)) U, glycémie de plus de \(n(SafetyLocks.staleMinutes)) min, "
-                + "capteur, pompe, activité, nuit, alcool \(n(SafetyLocks.alcoholHours)) h)",
+                + "capteur, pompe, activité, nuit ; verrou alcool supprimé le 05/12/2026)",
             "Nuit 0 h – 6 h : aucune dose automatique",
             "Plancher anti-hypo sans repas : \(n(MealPlanner.noMealFloor)) mg/dL sur \(n(MealPlanner.noMealHours)) h",
             "Correction : \(n(CorrectionPolicy.maxPerDose)) U par dose, \(n(CorrectionPolicy.maxPerHour)) U par heure",

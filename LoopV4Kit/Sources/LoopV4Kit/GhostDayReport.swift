@@ -113,8 +113,10 @@ public struct GhostDayReport {
     }
 
     /// Construit le rapport du jour local contenant `day`.
+    /// - Parameter insulinEntries: journal d'insuline à jour (doublons retirés exclus) : le réel en vient (lot 11).
+    ///   nil : valeurs notées dans les décisions.
     public static func build(journal: GhostJournal, proposals events: [ProposalEvent], day: Date,
-                             timeZone: TimeZone) -> GhostDayReport {
+                             timeZone: TimeZone, insulinEntries: [InsulinLogEntry]? = nil) -> GhostDayReport {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
         let start = cal.startOfDay(for: day)
@@ -125,27 +127,33 @@ public struct GhostDayReport {
         let ofDay = all.filter { $0.date >= start && $0.date < end }
 
         let glucose = ofDay.compactMap { d in d.glucose.flatMap { $0.isFinite ? GlucosePoint(date: d.date, mgdl: $0) : nil } }
-        let real = ofDay.filter { $0.realBolusUnits > 0 && $0.realBolusUnits.isFinite }
-            .map { PlannedDose(date: $0.date, units: $0.realBolusUnits) }
+        let allReal = GhostRealDoses.resolve(entries: insulinEntries, fallback: GhostRealDoses.fromDecisions(all),
+                                             from: start.addingTimeInterval(-86400), to: end.addingTimeInterval(86400))
+        let real = allReal.filter { $0.date >= start && $0.date < end }
         let ghost = ofDay.filter { $0.totalUnits > 0 && $0.totalUnits.isFinite }
             .map { PlannedDose(date: $0.date, units: $0.totalUnits) }
 
         return GhostDayReport(day: start, timeZone: timeZone,
                               comparison: journal.comparison(on: start, timeZone: timeZone),
                               glucose: glucose, realDoses: real, ghostDoses: ghost,
-                              meals: mealRows(all, from: start, to: end),
+                              meals: mealRows(all, from: start, to: end, realDoses: allReal),
                               decisions: ofDay, proposals: proposalRows(events, from: start, to: end))
     }
 
     /// Analyses des repas dont l'épisode s'est ouvert entre `start` et `end` (pour le débrief sur 7 jours).
-    public static func reviews(journal: GhostJournal, from start: Date, to end: Date) -> [MealReviewResult] {
+    public static func reviews(journal: GhostJournal, from start: Date, to end: Date,
+                               insulinEntries: [InsulinLogEntry]? = nil) -> [MealReviewResult] {
         let all = journal.decisions(from: start.addingTimeInterval(-86400), to: end.addingTimeInterval(86400))
-        return mealRows(all, from: start, to: end).compactMap(\.review)
+        let real = GhostRealDoses.resolve(entries: insulinEntries, fallback: GhostRealDoses.fromDecisions(all),
+                                          from: start.addingTimeInterval(-86400), to: end.addingTimeInterval(86400))
+        return mealRows(all, from: start, to: end, realDoses: real).compactMap(\.review)
     }
 
     /// Lignes de repas : une par prévision ouverte dans la période, puis les repas saisis qu'aucune prévision ne
     /// couvre (± 90 min autour de l'heure prévue).
-    static func mealRows(_ chronological: [GhostDecision], from start: Date, to end: Date) -> [GhostMealRow] {
+    /// - Parameter realDoses: doses réelles recomptées (`GhostRealDoses`) ; nil : celles notées dans les décisions.
+    static func mealRows(_ chronological: [GhostDecision], from start: Date, to end: Date,
+                         realDoses real: [PlannedDose]? = nil) -> [GhostMealRow] {
         let entered = GhostJournal.enteredMeals(chronological)
             .filter { $0.carbs.isFinite && $0.carbs > 0 }
             .sorted { $0.date < $1.date }
@@ -188,7 +196,7 @@ public struct GhostDayReport {
             }
             return result
         }
-        let realDoses = chronological.filter { $0.realBolusUnits > 0 }.map { ($0.date, $0.realBolusUnits) }
+        let realDoses = (real ?? GhostRealDoses.fromDecisions(chronological)).map { ($0.date, $0.units) }
         let ghostDoses = chronological.filter { $0.totalUnits > 0 }.map { ($0.date, $0.totalUnits) }
         func nextLimit(_ date: Date) -> Date {
             entered.first(where: { $0.date > date }).map { $0.date.addingTimeInterval(-MealReview.dosesBeforeMinutes * 60) }

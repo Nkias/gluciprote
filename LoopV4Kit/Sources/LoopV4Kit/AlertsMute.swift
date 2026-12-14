@@ -1,6 +1,6 @@
 import Foundation
 
-// Bouton « Alertes » des Réglages de Loop (demande de l'utilisateur du 01/12/2026, précisée le 04/12/2026) : coupe pour une
+// Bouton « Alertes » des Réglages de Loop (demande de conception) : coupe pour une
 // durée choisie toutes les notifications de Loop et de Gluciprote, SAUF celles d'hypo (glycémie basse, basse prévue,
 // chute rapide, garde anti-hypo de Loop). Les alertes reviennent seules à la fin de la durée.
 
@@ -40,6 +40,10 @@ public final class AlertsMuteStore: @unchecked Sendable {
         "loopv4.hypoGuard", "glucoprot.hypoNow", "glucoprot.hypo", "glucoprot.fastFall",
     ]
 
+    /// « Loop n'a pas bouclé depuis 1 h » et « depuis 2 h » (identifiants de l'AlertManager : catégorie + intervalle en
+    /// secondes) passent aussi la coupure. Les rappels de 20 et 40 minutes restent coupés.
+    public static let keptLoopNotRunning: Set<String> = ["loopNotRunning3600.0", "loopNotRunning7200.0"]
+
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults? = UserDefaults(suiteName: GhostJournal.appGroup)) {
@@ -64,11 +68,16 @@ public final class AlertsMuteStore: @unchecked Sendable {
         NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 
-    public static func isKept(_ identifier: String) -> Bool { keptIdentifiers.contains(identifier) }
+    public static func isKept(_ identifier: String) -> Bool {
+        keptIdentifiers.contains(identifier) || keptLoopNotRunning.contains(identifier)
+    }
 
     /// La notification doit-elle partir ? `fireDate` : heure prévue (nil : tout de suite). Une notification prévue
     /// après la fin de la coupure part normalement.
     public func shouldDeliver(identifier: String, fireDate: Date?, now: Date = Date()) -> Bool {
+        // Mode « Essentielles » (L9-T2) : une alerte non essentielle ne sonne pas, coupure ou non. Le journal des
+        // alertes la garde (il ne passe pas par ce filtre). Mode inconnu ou illisible = « Toutes ».
+        if AlertsModeStore(defaults: defaults).mode == .essential, !AlertsCatalog.isEssential(identifier) { return false }
         guard let end = mutedUntil(now: now), !Self.isKept(identifier) else { return true }
         return (fireDate ?? now) >= end
     }

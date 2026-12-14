@@ -16,6 +16,8 @@ enum MedicalPDF {
     enum ChartKind: Equatable {
         case agp, dailyGlucose, timeInRangeByDay, insulin, nutrition, weight, nights
         case day(MedicalExport.DayTrace)
+        /// Une page entière : les cinq panneaux d'un jour (v98).
+        case dayPanels(DayPanels)
 
         var height: CGFloat {
             switch self {
@@ -24,6 +26,8 @@ enum MedicalPDF {
             case .timeInRangeByDay, .insulin, .nutrition: 185
             case .weight, .nights: 170
             case .day: 158
+            // Page entière, titre du jour (30) et espace (10) déduits.
+            case .dayPanels: MedicalPDF.usable - 41
             }
         }
     }
@@ -68,9 +72,17 @@ enum MedicalPDF {
             if let table = charts.hourlyTable { blocks.append(.table(table, rows: 0..<table.rows.count, continued: false)) }
             blocks.append(.chart(.dailyGlucose))
             blocks.append(.chart(.timeInRangeByDay))
-            if !charts.dailyTraces.isEmpty {
+            if charts.dayPanels.isEmpty, !charts.dailyTraces.isEmpty {
                 blocks.append(.heading("Courbes jour par jour", "Ligne : capteur (mg/dL). Losanges orange : repas (g de glucides). Traits bleus : bolus (U)."))
                 blocks += charts.dailyTraces.map { .chart(.day($0)) }
+            }
+        }
+        // Une page par jour : le titre et les cinq panneaux tiennent exactement sur une page. Gardées même sans
+        // aucune mesure du capteur sur la période (panne) : la basale, les bolus et le pilotage restent utiles.
+        if charts.tracksGlucose {
+            for panels in charts.dayPanels {
+                blocks.append(.heading(dayTitle(panels.day), ""))
+                blocks.append(.chart(.dayPanels(panels)))
             }
         }
         var other: [Block] = []
@@ -91,6 +103,11 @@ enum MedicalPDF {
             }
         }
         return blocks
+    }
+
+    /// « Journée du jeudi 12 novembre ».
+    static func dayTitle(_ day: Date) -> String {
+        "Journée du " + day.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "fr_FR")))
     }
 
     static func annexLetter(_ index: Int) -> String {
@@ -165,6 +182,11 @@ enum MedicalPDF {
         let renderer = UIGraphicsPDFRenderer(bounds: bounds, format: format)
         let textRenderer = text.map { ReportPDF.textRenderer($0) }
         let textPages = textRenderer.map { max($0.numberOfPages, 1) } ?? 0
+        // Numéro de la page de courbes de chaque jour, pour la première page (« courbes page N »).
+        var charts = charts
+        for (index, blocks) in pages.enumerated() {
+            for case .chart(.dayPanels(let panels)) in blocks { charts.dayPages[panels.day] = textPages + index + 1 }
+        }
         let total = textPages + pages.count
         do {
             try renderer.writePDF(to: url) { context in
@@ -272,6 +294,8 @@ private struct BlockView: View {
             }
         case .synthesis:
             SynthesisView(charts: charts)
+        case .chart(.dayPanels(let panels)):
+            DayPanelsPage(panels: panels, firstName: charts.firstName).frame(height: MedicalPDF.ChartKind.dayPanels(panels).height, alignment: .top)
         case .chart(let kind):
             ChartCard(charts: charts, kind: kind).frame(height: kind.height)
         case .table(let table, let rows, let continued):
@@ -289,9 +313,21 @@ private struct SynthesisView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            let minute = MedicalExport.synthesis(charts, pageOf: { charts.dayPages[$0] })
+            if !minute.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("En une minute").font(.system(size: 12, weight: .semibold))
+                    ForEach(Array(minute.enumerated()), id: \.offset) { _, block in
+                        Text(block).font(.system(size: 9.5)).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             VStack(alignment: .leading, spacing: 5) {
                 Text("En bref").font(.system(size: 12, weight: .semibold))
-                ForEach(charts.summary, id: \.self) { line in
+                // Avec la synthèse d'une minute, hypos et insuline y sont déjà : pas deux fois sur la page.
+                ForEach(charts.summary.filter { line in
+                    minute.isEmpty || !(line.hasPrefix("Hypoglycémies") || line.hasPrefix("Insuline par jour"))
+                }, id: \.self) { line in
                     Text("• " + line).font(.system(size: 9.5)).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -324,8 +360,14 @@ private struct SynthesisView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Contenu").font(.system(size: 12, weight: .semibold))
                     Text("Graphiques : " + chartList.joined(separator: ", ") + ".").font(.system(size: 9))
-                    ForEach(Array(charts.annexes.enumerated()), id: \.offset) { index, table in
-                        Text("Annexe \(MedicalPDF.annexLetter(index)) : \(table.title) (\(table.rows.count) lignes)").font(.system(size: 9))
+                    if minute.isEmpty {
+                        ForEach(Array(charts.annexes.enumerated()), id: \.offset) { index, table in
+                            Text("Annexe \(MedicalPDF.annexLetter(index)) : \(table.title) (\(table.rows.count) lignes)").font(.system(size: 9))
+                        }
+                    } else {
+                        // Rapport complet : les annexes sont nombreuses, une seule ligne pour tenir sur la première page.
+                        Text("Annexes A à \(MedicalPDF.annexLetter(charts.annexes.count - 1)) : "
+                            + charts.annexes.map(\.title).joined(separator: " ; ") + ".").font(.system(size: 8.5))
                     }
                 }
             }
@@ -428,6 +470,7 @@ private struct ChartCard: View {
         case .nutrition: "Glucides et protéines par jour"
         case .weight: "Poids"
         case .nights: "Nuits de PPC (myAir)"
+        case .dayPanels(let panels): MedicalPDF.dayTitle(panels.day)
         case .day(let trace):
             // « Samedi 24 octobre » : majuscule au premier mot seulement.
             { let text = trace.day.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "fr_FR")))
@@ -444,7 +487,7 @@ private struct ChartCard: View {
         case .nutrition: "Grammes par jour, jours avec au moins un repas saisi."
         case .weight: "kg, chaque pesée."
         case .nights: "Heures de masque par nuit ; ligne : 4 h (observance)."
-        case .day: ""
+        case .day, .dayPanels: ""
         }
     }
 
@@ -546,6 +589,8 @@ private struct ChartCard: View {
             .chartXAxis { dateAxis }
         case .day(let trace):
             DayChart(trace: trace)
+        case .dayPanels:
+            EmptyView()
         }
     }
 

@@ -60,6 +60,12 @@ public enum GhostEngine {
 
     static let habitsCache = HabitsCache()
 
+    /// Habitudes de repas que le moteur calcule pour cette entrée (même cache), en lecture seule. Sans les repas
+    /// sautés ou différés du jour : « Je mange » (05/12/2026) annonce un repas réel, sa taille vient de l'habitude.
+    public static func mealHabits(for input: GhostInput, settings: AlgorithmSettings = .default) -> [MealHabit] {
+        habitsCache.habits(for: input, settings: settings)
+    }
+
     /// Libellé de version : « v4-1 » pour les réglages d'origine, « v4-1.n » pour la version n des réglages.
     public static func versionLabel(_ settings: AlgorithmSettings) -> String {
         settings.version == AlgorithmSettings.default.version ? algorithmVersion : "\(algorithmVersion).\(settings.version)"
@@ -128,7 +134,15 @@ public enum GhostEngine {
         var correctionInput = input
         correctionInput.loopCorrectionUnits = ghostRecent.isFinite && input.loopCorrectionUnits.isFinite
             ? max(0, input.loopCorrectionUnits - ghostRecent) : 0
-        let previousCorrections = recent.filter { $0.correctionUnits != 0 }.map { ($0.date, $0.correctionUnits) }
+        // R7-bis (06/12/2026) : quand l'algorithme pilote la pompe, seul ce qui a été réellement injecté compte pour
+        // l'espacement et le « déjà corrigé ». Une décision de ce journal, jamais envoyée (proposition retirée, verrou),
+        // bloquait la correction suivante. Sans lecture du journal d'insuline (nil) ou en simulation : l'historique des décisions.
+        let previousCorrections: [(Date, Double)]
+        if dosesKnownToLoop, let injected = original.injectedBoluses {
+            previousCorrections = CorrectionPolicy.countedInjections(injected, now: now)
+        } else {
+            previousCorrections = recent.filter { $0.correctionUnits != 0 }.map { ($0.date, $0.correctionUnits) }
+        }
         // Moteur v4-2 : correction d'après la prévision sur mesure, diminuée de la même façon ; la plus petite des
         // deux est retenue (Loop en garde-fou).
         let customFull = input.customPredicted.map { predicted -> Double in

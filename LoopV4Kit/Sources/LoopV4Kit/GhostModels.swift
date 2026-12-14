@@ -98,6 +98,19 @@ public struct GhostInput: Codable, Equatable, Sendable {
     public var vacations: [VacationPeriod]?
     /// Repas sautés ou différés par l'utilisateur (aujourd'hui et après). Facultatif : absent des anciennes entrées.
     public var mealChanges: [MealDayChange]?
+    /// Détecteur de repas choisi pour la décision (phase H, 05/12/2026) : `true` s'il vient d'annoncer un repas,
+    /// `false` sinon. nil (défaut, et toutes les anciennes entrées) : la détection actuelle (pente sur 15 min).
+    public var mealDetectorRise: Bool?
+    /// Bolus RÉELLEMENT injectés (ou en cours à la pompe) pendant les 3 dernières heures, lus dans le journal d'insuline de Loop
+    /// (R7-bis, 06/12/2026). Seuls eux comptent pour l'espacement des corrections et le « déjà corrigé » quand
+    /// l'algorithme pilote la pompe : une décision calculée puis proposée, retirée ou refusée par un verrou n'en fait
+    /// jamais partie. nil : non lu (anciennes entrées, lecture impossible), le moteur garde alors l'historique de ses
+    /// décisions (dans le doute, moins d'insuline).
+    public var injectedBoluses: [InjectedBolus]?
+    /// Taille (U) du bolus en cours à la pompe et heure de son départ. Facultatifs : absents des anciennes entrées
+    /// et quand la pompe ne les donne pas ; le texte « pompe incertaine » reste alors celui d'avant.
+    public var bolusInProgressUnits: Double?
+    public var bolusInProgressStart: Date?
 
     public init(date: Date, timeZone: TimeZone, glucose: [GlucosePoint], predicted: [GlucosePoint],
                 insulinOnBoard: Double, loopCorrectionUnits: Double, sensorReliable: Bool,
@@ -106,8 +119,12 @@ public struct GhostInput: Codable, Equatable, Sendable {
                 predictedInsulinOnly: [GlucosePoint] = [], notes: [String]? = nil,
                 vacations: [VacationPeriod]? = nil, customPredicted: [GlucosePoint]? = nil,
                 customPredictedInsulinOnly: [GlucosePoint]? = nil, insulinCurves: InsulinCurveHistory? = nil,
-                mealChanges: [MealDayChange]? = nil) {
+                mealChanges: [MealDayChange]? = nil, mealDetectorRise: Bool? = nil,
+                bolusInProgressUnits: Double? = nil, bolusInProgressStart: Date? = nil) {
+        self.bolusInProgressUnits = bolusInProgressUnits
+        self.bolusInProgressStart = bolusInProgressStart
         self.mealChanges = mealChanges
+        self.mealDetectorRise = mealDetectorRise
         self.date = date
         self.timeZone = timeZone
         self.glucose = glucose
@@ -129,6 +146,20 @@ public struct GhostInput: Codable, Equatable, Sendable {
         self.customPredicted = customPredicted
         self.customPredictedInsulinOnly = customPredictedInsulinOnly
         self.insulinCurves = insulinCurves
+    }
+}
+
+/// Un bolus réellement injecté (ou en cours à la pompe), tel que le journal d'insuline de Loop le donne.
+public struct InjectedBolus: Codable, Equatable, Sendable {
+    public var date: Date
+    public var units: Double
+    /// Envoyé automatiquement (correction automatique de Loop) ; faux : bolus fait par l'utilisateur (repas, correction validée).
+    public var automatic: Bool
+
+    public init(date: Date, units: Double, automatic: Bool) {
+        self.date = date
+        self.units = units
+        self.automatic = automatic
     }
 }
 
@@ -207,7 +238,7 @@ public struct GhostDecision: Codable, Equatable, Sendable {
     public var insulinOnBoard: Double
     /// Correction de plus de 5 U : l'utilisateur aurait dû valider.
     public var needsValidation: Bool
-    /// Alerte « L'utilisateur mange-t-il ? » levée à cette boucle.
+    /// Alerte « l'utilisateur mange-t-il ? » levée à cette boucle.
     public var alert: MealAlert?
     /// État de l'épisode de repas après cette boucle (repris à la boucle suivante).
     public var episode: MealEpisode?

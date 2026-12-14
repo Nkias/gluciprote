@@ -44,6 +44,68 @@ struct TrendOverlayData {
     var basal: [Sample] = []
     /// Glucides de chaque repas, ou du jour (g).
     var carbs: [Sample] = []
+    /// Heure par heure : basale délivrée et basale prévue, bloc par bloc, pour la bande sous le zéro.
+    var basalBlocks: [BasalBlock] = []
+
+    /// Ce que la boucle a fait de la basale sur un bloc.
+    enum BasalChange: Equatable {
+        case increased, reduced, unchanged, unknown
+    }
+
+    /// Bloc de basale à débit constant : débit délivré, et débit prévu par le programme (nil : inconnu, sans
+    /// l'écart au programme que donne Loop).
+    struct BasalBlock: Identifiable, Equatable {
+        let start: Date
+        let end: Date
+        let rate: Double
+        let scheduled: Double?
+        var id: Date { start }
+
+        var change: BasalChange {
+            guard let scheduled else { return .unknown }
+            if rate > scheduled + 0.01 { return .increased }
+            if rate < scheduled - 0.01 { return .reduced }
+            return .unchanged
+        }
+    }
+
+    /// Blocs de basale rognés à la période. Le débit prévu se retrouve depuis l'écart au programme de Loop
+    /// (`InsulinDelivery.netUnits`) : prévu = délivré - écart / durée, sur le segment entier.
+    static func basalBlocks(_ segments: [(start: Date, end: Date, unitsPerHour: Double, netUnits: Double?)],
+                            interval: DateInterval) -> [BasalBlock] {
+        segments.compactMap { segment in
+            let hours = segment.end.timeIntervalSince(segment.start) / 3600
+            let start = max(segment.start, interval.start), end = min(segment.end, interval.end)
+            guard end > start, hours > 0 else { return nil }
+            let scheduled = segment.netUnits.map { max(segment.unitsPerHour - $0 / hours, 0) }
+            return BasalBlock(start: start, end: end, rate: segment.unitsPerHour, scheduled: scheduled)
+        }
+        .sorted { $0.start < $1.start }
+    }
+
+    /// Ce que montre la bulle quand on touche le graphique.
+    struct Reading: Equatable {
+        var glucose: Double?
+        var basal: BasalBlock?
+        var activeInsulin: Double?
+        var carbs: Double?
+        var bolus: Double?
+    }
+
+    /// Valeurs à l'heure touchée : glycémie la plus proche (15 min au plus), bloc de basale en cours, insuline
+    /// active la plus proche (1 h au plus), repas et bolus à 20 min au plus.
+    func reading(at date: Date) -> Reading {
+        func nearest<T>(_ items: [T], _ when: (T) -> Date, within limit: TimeInterval) -> T? {
+            items.filter { abs(when($0).timeIntervalSince(date)) <= limit }
+                .min { abs(when($0).timeIntervalSince(date)) < abs(when($1).timeIntervalSince(date)) }
+        }
+        return Reading(
+            glucose: nearest(glucose, \.date, within: 900)?.value,
+            basal: basalBlocks.first { $0.start <= date && date < $0.end },
+            activeInsulin: nearest(insulin, \.date, within: 3600)?.value,
+            carbs: nearest(carbs, \.date, within: 1200)?.value,
+            bolus: nearest(boluses, \.date, within: 1200)?.value)
+    }
 
     /// Insuline active des bolus, échantillonnée sur la période. Chaque dose agit selon la courbe en vigueur à sa
     /// date (`Settings.insulinCurve`). Les doses d'avant la période comptent tant qu'elles agissent encore.
@@ -105,19 +167,46 @@ struct TrendOverlayData {
         for step in [1.0, 2, 5, 10] where value <= step * power { return step * power }
         return 10 * power
     }
+
+    /// Hauteur, sur l'échelle de la glycémie, du débit de basale dans sa bande sous le zéro (demande du
+    /// 05/12/2026 : une courbe des variations, sans valeurs écrites). Débit nul en bas de la bande, débit le plus
+    /// haut à 90 % de sa hauteur, pour garder un liseré sous le zéro.
+    static func basalBandLevel(rate: Double, basalTop: Double, band: Double) -> Double {
+        guard basalTop > 0 else { return -band }
+        return -band + min(max(rate, 0) / basalTop, 1) * band * 0.9
+    }
+
+    /// Graduations de la glycémie, de zéro au haut de l'échelle (environ cinq), jamais dans la bande de la basale.
+    static func glucoseTicks(top: Double) -> [Double] {
+        let step = niceCeiling(top / 5)
+        return Array(stride(from: 0, through: top, by: step))
+    }
 }
 
 /// Graphique superposé : une courbe pour la glycémie, une pour l'insuline des bolus, une pour la basale, et des
 /// bâtons pour les glucides, dans un seul cadre gradué dans le temps, avec sa légende.
-/// Les unités diffèrent : l'échelle de gauche est celle de la glycémie, celle de droite celle de l'insuline ; la
-/// basale (heure par heure) et les glucides ont leur propre hauteur, avec la valeur écrite sur la vue d'un jour.
+/// Les unités diffèrent : l'échelle de gauche est celle de la glycémie, celle de droite celle de l'insuline ; les
+/// glucides ont leur propre hauteur. Heure par heure, la basale a sa bande sous le zéro : ce que la boucle a
+/// ajouté (orange) ou retiré (bleu clair) par rapport au programme (trait gris), sans valeur écrite ; les valeurs
+/// s'affichent en touchant le graphique (demande du 05/12/2026, v98).
 struct TrendOverlayChart: View {
     let data: TrendOverlayData
     let settings: Settings
+    @State private var selected: Date?
+
+    /// `selected` : heure déjà touchée à l'ouverture (aperçus) ; nil d'habitude.
+    init(data: TrendOverlayData, settings: Settings, selected: Date? = nil) {
+        self.data = data
+        self.settings = settings
+        _selected = State(initialValue: selected)
+    }
 
     static let glucoseColor = Theme.accent
     static let insulinColor = Color.blue
     static let basalColor = Color.purple
+    static let basalUpColor = Color.orange
+    static let basalDownColor = Color.cyan
+    static let scheduledColor = Color.gray
     static let carbsColor = Theme.carbs
 
     private var unit: GlucoseUnit { settings.glucoseUnit }
@@ -142,6 +231,17 @@ struct TrendOverlayChart: View {
     }
     private var carbsScale: Double { top * 0.3 / max(data.carbs.map(\.value).max() ?? 0, 1) }
 
+    /// Bande de la basale sous le zéro, heure par heure seulement.
+    private var hasBasalBand: Bool { !data.daily && !data.basalBlocks.isEmpty }
+    private var basalBand: Double { hasBasalBand ? top * 0.22 : 0 }
+    /// Débit le plus haut que la bande peut montrer (délivré ou prévu), arrondi.
+    private var basalTop: Double {
+        TrendOverlayData.niceCeiling(data.basalBlocks.flatMap { [$0.rate, $0.scheduled ?? 0] }.max() ?? 0)
+    }
+    private func bandLevel(_ rate: Double) -> Double {
+        TrendOverlayData.basalBandLevel(rate: rate, basalTop: basalTop, band: basalBand)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -159,15 +259,17 @@ struct TrendOverlayChart: View {
             targetMarks
             carbMarks
             basalMarks
+            basalBandMarks
             insulinMarks
             glucoseMarks
-            labelMarks
+            selectionMarks
         }
         .chartXScale(domain: data.interval.start...data.interval.end)
-        .chartYScale(domain: 0...top)
+        .chartYScale(domain: -basalBand...top)
         .chartXAxis { xAxis }
+        .chartXSelection(value: $selected)
         .chartYAxis {
-            AxisMarks(position: .leading) { _ in
+            AxisMarks(position: .leading, values: TrendOverlayData.glucoseTicks(top: top)) { _ in
                 AxisGridLine()
                 AxisValueLabel().foregroundStyle(Self.glucoseColor)
             }
@@ -176,7 +278,7 @@ struct TrendOverlayChart: View {
                 AxisValueLabel { rightLabel(value.as(Double.self) ?? 0) }
             }
         }
-        .frame(height: 300)
+        .frame(height: hasBasalBand ? 360 : 300)
         .overlay {
             if data.glucose.isEmpty, data.dailyGlucose.isEmpty {
                 Text("Aucune glycémie sur cette période").font(.footnote).foregroundStyle(.secondary)
@@ -206,12 +308,12 @@ struct TrendOverlayChart: View {
         }
     }
 
-    /// Basale : trait en pointillés (escalier heure par heure, total par jour sinon).
+    /// Basale par jour : trait en pointillés du total du jour. Heure par heure, la basale est dans sa bande.
     @ChartContentBuilder
     private var basalMarks: some ChartContent {
         let scale = basalScale
-        let method: InterpolationMethod = data.daily ? .linear : .stepEnd
-        ForEach(data.basal) { item in
+        let method: InterpolationMethod = .linear
+        ForEach(data.daily ? data.basal : []) { item in
             LineMark(x: .value("Date", item.date), y: .value("Basale", item.value * scale), series: .value("Série", "basale"))
                 .interpolationMethod(method)
                 .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
@@ -237,44 +339,75 @@ struct TrendOverlayChart: View {
         }
     }
 
-    /// Chiffres de la vue d'un jour, dessinés en dernier pour qu'aucune courbe ne passe dessus : glucides à gauche
-    /// de leur bâton, bolus à droite de leur triangle, débit de basale au-dessus de son trait.
+    /// Bande de la basale sous le zéro : fond clair, trait gris du programme, et entre le programme et le débit
+    /// délivré, orange quand la boucle a ajouté, bleu clair quand elle a réduit ou coupé. Débit prévu inconnu :
+    /// le débit délivré seul, en violet.
     @ChartContentBuilder
-    private var labelMarks: some ChartContent {
-        let shown = showsValues
-        ForEach(shown ? data.carbs : []) { item in
-            PointMark(x: .value("Date", item.date), y: .value("Glucides", item.value * carbsScale))
-                .symbolSize(0)
-                .annotation(position: .topLeading, spacing: 3) {
-                    valueLabel("\(item.value.fr(0)) g", color: Self.carbsColor).offset(x: -6)
-                }
+    private var basalBandMarks: some ChartContent {
+        if hasBasalBand {
+            RectangleMark(xStart: .value("Début", data.interval.start), xEnd: .value("Fin", data.interval.end),
+                          yStart: .value("Bas", -basalBand), yEnd: .value("Haut", -basalBand * 0.03))
+                .foregroundStyle(Color.secondary.opacity(0.08))
         }
-        ForEach(shown ? data.boluses : []) { bolus in
-            PointMark(x: .value("Bolus", bolus.date), y: .value("Bolus", bolus.value * insulinScale))
-                .symbolSize(0)
-                .annotation(position: .topTrailing, spacing: 3) {
-                    valueLabel("\(bolus.value.fr(settings.bolusDigits)) U", color: Self.insulinColor).offset(x: 6)
+        ForEach(hasBasalBand ? data.basalBlocks : []) { block in
+            let delivered = bandLevel(block.rate)
+            if let scheduled = block.scheduled {
+                let planned = bandLevel(scheduled)
+                if block.change != .unchanged {
+                    RectangleMark(xStart: .value("Début", block.start), xEnd: .value("Fin", block.end),
+                                  yStart: .value("Prévu", planned), yEnd: .value("Délivré", delivered))
+                        .foregroundStyle((block.change == .increased ? Self.basalUpColor : Self.basalDownColor).opacity(0.75))
                 }
+                RectangleMark(xStart: .value("Début", block.start), xEnd: .value("Fin", block.end),
+                              yStart: .value("Prévu", planned - basalBand * 0.012), yEnd: .value("Prévu", planned + basalBand * 0.012))
+                    .foregroundStyle(Self.scheduledColor)
+            } else {
+                RectangleMark(xStart: .value("Début", block.start), xEnd: .value("Fin", block.end),
+                              yStart: .value("Bas", -basalBand), yEnd: .value("Délivré", delivered))
+                    .foregroundStyle(Self.basalColor.opacity(0.5))
+            }
         }
-        // Débit écrit à chaque changement (pas sur le dernier point, qui ne fait que finir le trait).
-        ForEach(shown ? Array(data.basal.dropLast()) : []) { item in
-            PointMark(x: .value("Date", item.date), y: .value("Basale", item.value * basalScale))
-                .symbolSize(0)
-                .annotation(position: .top, alignment: .leading, spacing: 4) {
-                    valueLabel("\(item.value.fr(2)) U/h", color: Self.basalColor)
+    }
+
+    /// Doigt posé sur le graphique : trait vertical et bulle des valeurs de cette heure.
+    @ChartContentBuilder
+    private var selectionMarks: some ChartContent {
+        if let selected, !data.daily {
+            RuleMark(x: .value("Heure", selected))
+                .lineStyle(StrokeStyle(lineWidth: 1))
+                .foregroundStyle(Color.primary.opacity(0.4))
+                .annotation(position: .top, spacing: 0,
+                            overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                    bubble(selected)
                 }
         }
     }
 
-    /// Chiffre écrit sur le graphique : gras, dans la couleur de sa courbe, sur un fond clair pour qu'aucun trait
-    /// ne le traverse.
-    private func valueLabel(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.caption.bold())
-            .foregroundStyle(color)
-            .padding(.horizontal, 3)
-            .padding(.vertical, 1)
-            .background(Color(.secondarySystemGroupedBackground).opacity(0.9), in: RoundedRectangle(cornerRadius: 4))
+    private func bubble(_ date: Date) -> some View {
+        let reading = data.reading(at: date)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(date, format: .dateTime.weekday(.abbreviated).hour().minute()).bold()
+            if let glucose = reading.glucose {
+                Text("Glycémie \(glucose.fr(unit.fractionDigits)) \(unit.label)").foregroundStyle(Self.glucoseColor)
+            }
+            if let basal = reading.basal {
+                Text("Basale \(basal.rate.fr(2)) U/h" + (basal.scheduled.map { " (prévue \($0.fr(2)))" } ?? ""))
+                    .foregroundStyle(Self.basalColor)
+            }
+            if let active = reading.activeInsulin {
+                Text("Insuline active \(active.fr(1)) U").foregroundStyle(Self.insulinColor)
+            }
+            if let bolus = reading.bolus {
+                Text("Bolus \(bolus.fr(settings.bolusDigits)) U").foregroundStyle(Self.insulinColor)
+            }
+            if let carbs = reading.carbs {
+                Text("Repas \(carbs.fr(0)) g").foregroundStyle(Self.carbsColor)
+            }
+        }
+        .font(.caption2)
+        .padding(6)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
     }
 
     /// Glycémie, par-dessus tout.
@@ -307,11 +440,16 @@ struct TrendOverlayChart: View {
 
     /// Hauteurs, sur l'échelle de la glycémie, où s'écrivent 0, la moitié et le haut de l'échelle d'insuline.
     private var rightTicks: [Double] {
-        [0, 0.5, 1].map { $0 * insulinTop * insulinScale }
+        [0, 0.5, 1].map { $0 * insulinTop * insulinScale } + (hasBasalBand ? [-basalBand / 2] : [])
     }
 
+    @ViewBuilder
     private func rightLabel(_ position: Double) -> some View {
-        Text((position / insulinScale).fr(insulinTop < 5 ? 1 : 0)).foregroundStyle(Self.insulinColor)
+        if position < 0 {
+            Text("Basale").foregroundStyle(Self.basalColor)
+        } else {
+            Text((position / insulinScale).fr(insulinTop < 5 ? 1 : 0)).foregroundStyle(Self.insulinColor)
+        }
     }
 
     /// Heures sur un jour, jours ensuite : le temps est toujours gradué.
@@ -359,11 +497,25 @@ struct TrendOverlayChart: View {
             legendRow(line(Self.insulinColor, width: 2),
                       data.daily ? "Bolus : total du jour — échelle de droite"
                                  : "Insuline active des bolus : monte à chaque bolus (triangle), puis s'épuise — échelle de droite")
-            legendRow(line(Self.basalColor, width: 1.5, dash: [4, 3]),
-                      data.daily ? "Basale : total du jour — échelle de droite"
-                                 : "Basale : débit en U/h, une marche à chaque changement" + (showsValues ? " (valeur écrite)" : ""))
+            if data.daily {
+                legendRow(line(Self.basalColor, width: 1.5, dash: [4, 3]), "Basale : total du jour — échelle de droite")
+            } else {
+                legendRow(line(Self.scheduledColor, width: 2), "Bande « Basale », sous le zéro : trait gris, la basale prévue par le programme")
+                legendRow(RoundedRectangle(cornerRadius: 2).fill(Self.basalUpColor.opacity(0.75)).frame(width: 22, height: 10),
+                          "Orange : la boucle a ajouté de la basale")
+                legendRow(RoundedRectangle(cornerRadius: 2).fill(Self.basalDownColor.opacity(0.75)).frame(width: 22, height: 10),
+                          "Bleu clair : la boucle a réduit ou coupé la basale")
+                if data.basalBlocks.contains(where: { $0.scheduled == nil }) {
+                    legendRow(RoundedRectangle(cornerRadius: 2).fill(Self.basalColor.opacity(0.5)).frame(width: 22, height: 10),
+                              "Violet : basale délivrée, sans le programme pour comparer")
+                }
+            }
             legendRow(RoundedRectangle(cornerRadius: 1).fill(Self.carbsColor.opacity(0.75)).frame(width: 6, height: 14).frame(width: 22),
-                      data.daily ? "Bâtons : glucides du jour" : "Bâtons : glucides de chaque repas" + (showsValues ? " (grammes écrits)" : ""))
+                      data.daily ? "Bâtons : glucides du jour" : "Bâtons : glucides de chaque repas")
+            if !data.daily {
+                legendRow(Image(systemName: "hand.point.up.left").frame(width: 22),
+                          "Touche le graphique pour lire les valeurs de l'heure : glycémie, basale, insuline, repas")
+            }
             legendRow(RoundedRectangle(cornerRadius: 2).fill(Theme.good.opacity(0.25)).frame(width: 22, height: 10),
                       "Bande verte : plage cible. Trait rouge : seuil d'hypoglycémie")
         }

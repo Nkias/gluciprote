@@ -39,6 +39,9 @@ struct SideMenu: View {
                         if section.title == "RÉGLAGES", let alerts, !alerts.alertsMuteChoices.isEmpty {
                             AlertsMuteSettingsSection(loop: alerts)
                         }
+                        if section.title == "RÉGLAGES" {
+                            AlertsSettingsLink(loop: alerts)
+                        }
                         ForEach(section.items) { screen in
                             Button {
                                 select(screen)
@@ -52,7 +55,7 @@ struct SideMenu: View {
                                 }
                             }
                             .foregroundStyle(.primary)
-                            .accessibilityHint(screen.detail)
+                            .accessibilityHint(screen.detail.isEmpty ? "" : screen.detail)
                         }
                     }
                 }
@@ -75,7 +78,7 @@ struct SideMenu: View {
 
     private func color(_ screen: MenuScreen) -> Color {
         switch screen {
-        case .advice, .foods: Theme.good
+        case .advice, .foods, .prepare: Theme.good
         case .analysis: Theme.protein
         case .settings, .ghost: Theme.neutral
         case .trends, .trio, .insulinLog, .mealHistory, .careAgenda: Theme.accent
@@ -84,7 +87,7 @@ struct SideMenu: View {
 
     private func soft(_ screen: MenuScreen) -> Color {
         switch screen {
-        case .advice, .foods: Theme.goodSoft
+        case .advice, .foods, .prepare: Theme.goodSoft
         case .analysis: Theme.proteinSoft
         case .settings, .ghost: Theme.neutralSoft
         case .trends, .trio, .insulinLog, .mealHistory, .careAgenda: Theme.accentSoft
@@ -157,6 +160,7 @@ struct MenuScreenView: View {
 
     var body: some View {
         switch screen {
+        case .prepare: PrepareView()
         case .trends: TrendsView()
         case .analysis: AnalysisView()
         case .trio: TrioForecastView()

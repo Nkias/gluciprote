@@ -86,6 +86,16 @@ enum MedicalExport {
         var pumpComparison: Table?
         /// Annexes, dans l'ordre (A, B, C…).
         var annexes: [Table] = []
+        /// Chiffres de Loop (v98) ; nil : rapport de Gluciprote seul.
+        var loop: CareReportLoopData?
+        /// Une entrée par jour (même sur 6 mois et 1 an, où `buckets` regroupe des semaines).
+        var glucoseDays: [GlucoseBucket] = []
+        /// Prénom pour les titres de colonnes (« l'utilisateur »).
+        var firstName = ""
+        /// Numéro de la page de courbes de chaque jour (renseigné à la pagination du PDF).
+        var dayPages: [Date: Int] = [:]
+        /// Une page de courbes par jour (v98) ; vide sans données de Loop (les courbes de 7 et 14 jours restent).
+        var dayPanels: [DayPanels] = []
     }
 
     /// Une journée détaillée : glycémies du capteur, repas (glucides) et bolus.
@@ -96,7 +106,9 @@ enum MedicalExport {
         let boluses: [Charts.Point]
     }
 
-    static func charts(_ inputs: ReportInputs, period: ReportPeriod, now: Date, calendar: Calendar = .current) -> Charts {
+    /// `onlyEventful` : seulement les jours avec hypo ou > 250 pour les pages de courbes ; nil : selon la durée de la période.
+    static func charts(_ inputs: ReportInputs, period: ReportPeriod, now: Date, calendar: Calendar = .current,
+                       onlyEventful: Bool? = nil) -> Charts {
         let interval = period.interval(now: now, calendar: calendar)
         let previous = period.previous(now: now, calendar: calendar)
         let review = inputs.review
@@ -108,6 +120,8 @@ enum MedicalExport {
 
         var charts = Charts()
         charts.interval = interval
+        charts.loop = inputs.loop
+        charts.firstName = name
         charts.tracksGlucose = review.settings.tracksGlucose
         charts.title = "Rapport de suivi — \(name.isEmpty ? "patient" : name)"
         charts.subtitle = "Du \(frenchDay(interval.start)) au \(frenchDay(interval.end)) (\(period.label)) · glycémies en mg/dL"
@@ -144,6 +158,7 @@ enum MedicalExport {
                                             min: values.min()!, max: values.max()!,
                                             veryLow: z[0], low: z[1], inRange: z[2], high: z[3], veryHigh: z[4], count: values.count)
             }
+            charts.glucoseDays = charts.weekly ? dailyBuckets(current, calendar: calendar) : charts.buckets
             if period.days != nil { charts.trace = current.map { Charts.Point(date: $0.date, value: $0.mgdl) } }
             charts.hypos = MedicalReport.episodeList(current, meals: meals, calendar: calendar, low: true) { $0 < MedicalReport.hypoMgdl }
             charts.hyperCount = MedicalReport.episodeList(current, meals: meals, calendar: calendar, low: false) { $0 > MedicalReport.hyperMgdl }.count
@@ -189,6 +204,16 @@ enum MedicalExport {
             }
         }
         charts.annexes = annexes(inputs, interval: interval, calendar: calendar)
+        if charts.tracksGlucose, let loop = inputs.loop {
+            let only = onlyEventful ?? DayPanels.defaultOnlyEventful(periodDays: period.dayCount(now: now, calendar: calendar))
+            let days = DayPanels.selectedDays(interval: interval, readings: current, onlyEventful: only, calendar: calendar)
+            charts.dayPanels = days.map { day in
+                DayPanels.make(day: day, readings: current, meals: meals,
+                               loop: loop.dayDetails.first { calendar.isDate($0.day, inSameDayAs: day) },
+                               forecasts: inputs.loopForecasts, calendar: calendar)
+            }
+            if !charts.dayPanels.isEmpty { charts.dailyTraces = [] }
+        }
         return charts
     }
 
@@ -238,7 +263,9 @@ enum MedicalExport {
         var lines: [String] = []
         if charts.tracksGlucose {
             let readings = charts.buckets.reduce(0) { $0 + $1.count }
-            lines.append("Couverture du capteur : \(fr(min(100, Double(readings) / (Double(dayCount) * 288) * 100), 0)) %")
+            let coverage = min(100, Double(readings) / (Double(dayCount) * 288) * 100)
+            lines.append("Couverture du capteur : \(fr(coverage, 0)) %")
+            lines.append("Données du capteur manquantes : \(fr(100 - coverage, 0)) %")
             lines.append("Hypoglycémies (< 70) : \(charts.hypos.count) épisodes, dont \(charts.hypos.filter { $0.context == "nuit" }.count) la nuit (0 h–6 h) ; "
                 + "\(charts.hypos.filter { $0.extreme < 54 }.count) sous 54")
             lines.append("Hyperglycémies (> 250) : \(charts.hyperCount) épisodes")
@@ -393,7 +420,22 @@ enum MedicalExport {
                             hours.map { $0 >= 4 ? "oui" : "non" } ?? ""]
                 },
             widths: [1.6, 1, 1, 1, 1, 1]))
+        if glucose, let loop = inputs.loop {
+            tables += loopTables(inputs, loop: loop, sensor: sensor, interval: interval, calendar: calendar)
+        }
         return tables.filter { !$0.rows.isEmpty }
+    }
+
+    /// Glycémie jour par jour (mêmes champs que `buckets`).
+    private static func dailyBuckets(_ readings: [GlucoseReading], calendar: Calendar) -> [Charts.GlucoseBucket] {
+        let groups = Dictionary(grouping: readings) { calendar.startOfDay(for: $0.date) }
+        return groups.keys.sorted().map { start in
+            let values = groups[start]!.map(\.mgdl)
+            let z = zones(values)
+            return Charts.GlucoseBucket(start: start, mean: values.reduce(0, +) / Double(values.count), min: values.min()!,
+                                        max: values.max()!, veryLow: z[0], low: z[1], inRange: z[2], high: z[3],
+                                        veryHigh: z[4], count: values.count)
+        }
     }
 
     private static func dayList(_ interval: DateInterval, calendar: Calendar) -> [Date] {

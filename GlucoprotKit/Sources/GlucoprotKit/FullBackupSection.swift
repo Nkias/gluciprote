@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// État et actions de l'export et de l'import complets. Les fenêtres (choix des mots de passe, partage, choix du
 /// fichier, résumé, alertes) sont posées sur la page par `fullBackupPresentation`, pas sur la rubrique : posées
 /// sur une rubrique de liste, elles se referment toutes seules dès qu'une ligne change (vu le 22/11/2026 sur
-/// l'iPhone de l'utilisateur, la feuille de partage de l'export se fermait aussitôt).
+/// l'iPhone de test, la feuille de partage de l'export se fermait aussitôt).
 @MainActor
 @Observable
 final class FullBackupFlow {

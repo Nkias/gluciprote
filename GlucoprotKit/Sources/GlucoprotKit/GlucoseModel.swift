@@ -247,7 +247,7 @@ struct GlucoseForecast {
 
     /// Nil sans mesure du capteur de moins de 20 min.
     static func make(readings: [GlucoseReading], meals: [Meal], settings: Settings, now: Date = .now,
-                     algorithm: ForecastAlgorithm? = nil) -> GlucoseForecast? {
+                     algorithm: ForecastAlgorithm? = nil, nextExpectedMeal: (start: Date, label: String)? = nil) -> GlucoseForecast? {
         guard let sensor = sensor(readings, now: now), let last = sensor.last else { return nil }
         let unit = settings.glucoseUnit, mgdl = unit.fromMgdl
         let start = last.date, g0 = last.value(in: unit)
@@ -313,7 +313,8 @@ struct GlucoseForecast {
             unexplainedTrend: unexplained,
             points: points,
             carbsOnBoard: carbsOnBoard,
-            alerts: alerts(points: points, trend: trend, unexplained: unexplained, settings: settings),
+            alerts: alerts(points: points, trend: trend, unexplained: unexplained, settings: settings,
+                           nextExpectedMeal: nextExpectedMeal),
             caveat: caveat
         )
     }
@@ -325,7 +326,9 @@ struct GlucoseForecast {
         return trend.map { carbsLeft.isEmpty ? $0 - insulinRate : min($0 - insulinRate, 0) } ?? 0
     }
 
-    private static func alerts(points: [Point], trend: Double?, unexplained: Double, settings: Settings) -> [ForecastAlert] {
+    /// Le prochain repas contextualise le risque dans l'heure qui le précède, sans modifier la prévision.
+    static func alerts(points: [Point], trend: Double?, unexplained: Double, settings: Settings,
+                       nextExpectedMeal: (start: Date, label: String)? = nil) -> [ForecastAlert] {
         let unit = settings.glucoseUnit
         let hypo = unit.hypoThreshold
         let hyper = hyperMgdl * unit.fromMgdl
@@ -337,8 +340,15 @@ struct GlucoseForecast {
                                         message: "Glycémie à \(settings.formatGlucose(points[0].value)). Resucre-toi avec 15 g de sucre rapide : 3 morceaux de sucre ou un petit verre (15 cl) de jus.",
                                         steps: ForecastAlert.resugarSteps(settings)))
         } else if let low = points.first(where: { $0.value < hypo }) {
-            alerts.append(ForecastAlert(kind: .hypo, title: "Risque d'hypo vers \(low.date.formatted(date: .omitted, time: .shortened))",
-                                        message: "La prévision passe sous \(settings.formatGlucose(hypo)). Contrôle ta glycémie et garde du sucre à portée de main (morceaux de sucre, petite brique de jus).",
+            let mealContext: String
+            if let meal = nextExpectedMeal,
+               meal.start > low.date, meal.start.timeIntervalSince(low.date) < 60 * 60 {
+                mealContext = " avant ton \(meal.label.lowercased()) prévu à \(ExpectedMealInfo.timeText(meal.start))"
+            } else {
+                mealContext = ""
+            }
+            alerts.append(ForecastAlert(kind: .hypo, title: "Risque d'hypo vers \(ExpectedMealInfo.timeText(low.date))",
+                                        message: "La prévision passe sous \(settings.formatGlucose(hypo))\(mealContext). Contrôle ta glycémie et garde du sucre à portée de main (morceaux de sucre, petite brique de jus).",
                                         steps: ForecastAlert.riskOfLowSteps))
         }
         if let high = points.first(where: { $0.value > hyper }) {

@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 
 /// Estimation d'une assiette renvoyée par Claude.
-struct PlateEstimate: Decodable {
-    struct Item: Decodable {
+struct PlateEstimate: Codable, Hashable {
+    struct Item: Codable, Hashable {
         var name: String
         /// Plat auquel l'aliment appartient (plusieurs plats sur les photos). Absent des anciennes réponses.
         var dish: String?
@@ -50,11 +50,11 @@ enum PlateAnalyzer {
     /// - Parameters:
     ///   - images: une ou plusieurs photos (plusieurs plats, ou le même plat du dessus et de côté).
     ///   - weightGrams: poids total saisi par la personne, quand elle le connaît.
-    static func analyze(_ images: [UIImage], weightGrams: Double? = nil, foods: [Food], config: AIConfig) async -> Result<PlateEstimate, AIError> {
+    static func analyze(_ images: [UIImage], sameDish: Bool = false, weightGrams: Double? = nil, foods: [Food], config: AIConfig) async -> Result<PlateEstimate, AIError> {
         // Réponse dégénérée (aliment vide, tout à zéro) : une seconde demande réussit en général.
-        let first = await analyzeOnce(images, weightGrams: weightGrams, foods: foods, config: config)
+        let first = await analyzeOnce(images, sameDish: sameDish, weightGrams: weightGrams, foods: foods, config: config)
         guard case .success(let estimate) = first, estimate.cleaned().degenerate else { return first.map { $0.cleaned().estimate } }
-        let second = await analyzeOnce(images, weightGrams: weightGrams, foods: foods, config: config)
+        let second = await analyzeOnce(images, sameDish: sameDish, weightGrams: weightGrams, foods: foods, config: config)
         guard case .success(let retry) = second else { return second }
         let cleaned = retry.cleaned()
         guard !cleaned.degenerate else {
@@ -63,7 +63,17 @@ enum PlateAnalyzer {
         return .success(cleaned.estimate)
     }
 
-    private static func analyzeOnce(_ images: [UIImage], weightGrams: Double?, foods: [Food], config: AIConfig) async -> Result<PlateEstimate, AIError> {
+    /// Consigne finale de la demande. Plusieurs vues d'un même plat : une seule liste, sans double comptage.
+    static func instruction(imageCount: Int, sameDish: Bool) -> String {
+        if imageCount > 1 && sameDish {
+            return "Ces photos montrent le même plat sous plusieurs angles. Donne une seule liste d'aliments pour ce plat, sans compter deux fois un aliment visible sur plusieurs photos, et estime leur poids."
+        }
+        return imageCount > 1
+            ? "Voici les photos de mon repas. Liste les aliments de chaque plat et estime leur poids."
+            : "Voici la photo de mon repas. Liste les aliments de chaque plat et estime leur poids."
+    }
+
+    private static func analyzeOnce(_ images: [UIImage], sameDish: Bool, weightGrams: Double?, foods: [Food], config: AIConfig) async -> Result<PlateEstimate, AIError> {
         var parts: [Part] = []
         for (index, image) in images.enumerated() {
             if images.count > 1 { parts.append(.text("Photo \(index + 1) du repas :")) }
@@ -82,9 +92,7 @@ enum PlateAnalyzer {
         if let weightGrams, weightGrams > 0 {
             parts.append(.text("Poids total pesé par la personne, sans la vaisselle : \(Int(weightGrams.rounded())) g. Répartis ce poids entre les aliments."))
         }
-        parts.append(.text(images.count > 1
-            ? "Voici les photos de mon repas. Liste les aliments de chaque plat et estime leur poids."
-            : "Voici la photo de mon repas. Liste les aliments de chaque plat et estime leur poids."))
+        parts.append(.text(instruction(imageCount: images.count, sameDish: sameDish)))
         let result = await send(parts: parts, system: systemPrompt, schema: schema, config: config)
         return result.flatMap { text in
             guard let estimate = try? JSONDecoder().decode(PlateEstimate.self, from: Data(text.utf8)) else {
@@ -226,24 +234,21 @@ private struct PlateLine: Identifiable {
     var dish: String? = nil
     /// Confiance de l'IA ; nil pour un aliment ajouté ou remplacé à la main.
     var confidence: String?
-    /// Valeurs nutritionnelles estimées par Claude (aliment absent de la liste de l'app).
+    /// Valeurs nutritionnelles estimées par l'IA (aliment absent de la liste de l'app).
     var estimatedByAI: Bool
 
     var item: MealItem { food.item(quantity: quantity, mode: mode) }
 }
 
-/// Photo d'assiette : analyse par Claude, puis liste à vérifier et corriger avant l'ajout au repas.
+/// Photo d'assiette : analyse par Claude. Dès l'analyse finie, les aliments entrent dans le repas en cours (v99 points 6 et 7) ;
+/// la quantité et l'aliment se corrigent ensuite dans l'écran Repas. Le choix de la photo suivante (même plat ou autre plat)
+/// est proposé juste après (points 8 et 12).
 struct PlateAnalysisView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
-    /// Photos du repas : plusieurs plats, ou le même plat du dessus et de côté.
+    /// Photos du plat en cours : le même plat sous plusieurs angles.
     @State private var images: [UIImage]
-    @State private var addingPhoto = false
-    /// Poids total pesé, quand il est connu (g).
     @State private var weight: Double?
-    /// Appelé avec les aliments validés.
-    let onAdd: ([(food: Food, quantity: Double, mode: QuantityMode)]) -> Void
-
     @State private var model: PlateModel
     @State private var analyzing = false
     @State private var error: String?
@@ -251,106 +256,69 @@ struct PlateAnalysisView: View {
     @State private var notes = ""
     /// Modèle de la dernière analyse, pour proposer de relancer avec l'autre.
     @State private var analyzedWith: PlateModel?
-    @State private var addingFood = false
-    @State private var replacingLine: PlateLine.ID?
+    /// Façon dont la prochaine analyse entre dans le repas : un plat déjà ajouté est remplacé, jamais compté deux fois.
+    @State private var analysisKind: PlateViewKind
+    @State private var nextChoice = PlateViewKind.sameDish
+    @State private var addingPhoto = false
     @FocusState private var keyboardFocused: Bool
+    /// Appelé à chaque analyse réussie, avec les aliments à mettre dans le repas.
+    let onApply: (PlateApplication) -> Void
 
-    init(image: UIImage, model: PlateModel, onAdd: @escaping ([(food: Food, quantity: Double, mode: QuantityMode)]) -> Void) {
+    init(image: UIImage, model: PlateModel, firstKind: PlateViewKind = .otherDish, onApply: @escaping (PlateApplication) -> Void) {
         _images = State(initialValue: [image])
-        self.onAdd = onAdd
         _model = State(initialValue: model)
-    }
-
-    private var totals: (carbs: Double, protein: Double, kcal: Double) {
-        var carbs = 0.0, protein = 0.0, kcal = 0.0
-        for line in lines {
-            carbs += line.item.carbs
-            protein += line.item.protein
-            kcal += line.item.kcal ?? 0
-        }
-        return (carbs, protein, kcal)
+        _analysisKind = State(initialValue: firstKind)
+        self.onApply = onApply
     }
 
     var body: some View {
         NavigationStack {
-            formContent
-                .sheet(isPresented: $addingFood) { addFoodPicker }
-                .sheet(item: replacedLineBinding) { target in replaceFoodPicker(target) }
-                .fullScreenCover(isPresented: $addingPhoto) { photoCamera }
-                .task { await analyze() }
+            Form {
+                photosSection
+                if analyzing {
+                    Section {
+                        HStack {
+                            ProgressView()
+                            Text("Analyse de l'assiette par \(model.name(for: store.settings.aiProvider))…").foregroundStyle(.secondary)
+                        }
+                    }
+                } else if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Button("Réessayer") { Task { await analyze() } }
+                    }
+                }
+                if analyzedWith != nil && !analyzing {
+                    addedSection
+                    PlateViewChoiceSection(choice: $nextChoice, onTakePhoto: { addingPhoto = true })
+                }
+                optionsSection
+            }
+            .themedList()
+            .navigationTitle("Photo de l'assiette")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Terminé") { dismiss() }.disabled(analyzing)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("OK") { keyboardFocused = false }
+                }
+            }
+            .fullScreenCover(isPresented: $addingPhoto) {
+                CameraPicker { image in
+                    addingPhoto = false
+                    guard let image else { return }
+                    nextPhoto(image)
+                }
+                .ignoresSafeArea()
+            }
+            .task { await analyze() }
         }
     }
 
-    private var formContent: some View {
-        Form {
-            photoSection
-            statusSection
-            resultSection
-        }
-        .themedList()
-        .navigationTitle("Photo de l'assiette")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { toolbarContent }
-    }
-
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Annuler") { dismiss() }
-        }
-        ToolbarItem(placement: .confirmationAction) {
-            Button("Ajouter au repas") { addToMeal() }
-                .disabled(addDisabled)
-        }
-        ToolbarItemGroup(placement: .keyboard) {
-            Spacer()
-            Button("OK") { keyboardFocused = false }
-        }
-    }
-
-    private var addDisabled: Bool {
-        analyzing || lines.allSatisfy { $0.quantity <= 0 }
-    }
-
-    private func addToMeal() {
-        let kept = lines.filter { $0.quantity > 0 }
-        onAdd(kept.map { (food: $0.food, quantity: $0.quantity, mode: $0.mode) })
-        dismiss()
-    }
-
-    private var replacedLineBinding: Binding<ReplacedLine?> {
-        Binding<ReplacedLine?>(
-            get: { replacingLine.map { ReplacedLine(id: $0) } },
-            set: { replacingLine = $0?.id }
-        )
-    }
-
-    private var addFoodPicker: some View {
-        FoodPicker { food, quantity, mode in
-            lines.append(PlateLine(food: food, quantity: quantity, mode: mode, confidence: nil, estimatedByAI: false))
-        }
-    }
-
-    private func replaceFoodPicker(_ target: ReplacedLine) -> some View {
-        FoodPicker { food, quantity, mode in
-            guard let index = lines.firstIndex(where: { $0.id == target.id }) else { return }
-            lines[index] = PlateLine(food: food, quantity: quantity, mode: mode, confidence: nil, estimatedByAI: false)
-        }
-    }
-
-    private var photoCamera: some View {
-        CameraPicker { image in
-            addingPhoto = false
-            guard let image else { return }
-            images.append(image)
-            // Nouvelle photo : toute l'analyse est refaite avec l'ensemble des photos.
-            Task { await analyze() }
-        }
-        .ignoresSafeArea()
-    }
-
-    // Corps découpé en trois parties : le compilateur ne vient pas à bout d'un seul grand `body`.
-    @ViewBuilder private var photoSection: some View {
+    private var photosSection: some View {
         Section {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -364,12 +332,34 @@ struct PlateAnalysisView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            Button {
-                addingPhoto = true
-            } label: {
-                Label("Ajouter une photo (vue de côté, ou autre plat)", systemImage: "camera")
+        } footer: {
+            Text("Repère de taille : ta vaisselle enregistrée (module Vaisselle de la maison) ou, au restaurant, une carte bancaire posée à côté du plat. Une photo du dessus et une de côté donnent une meilleure estimation.")
+        }
+    }
+
+    /// Aliments entrés dans le repas, en lecture seule : on les corrige dans l'écran Repas.
+    private var addedSection: some View {
+        let carbs = lines.reduce(0.0) { $0 + $1.item.carbs }
+        return Section {
+            ForEach(lines) { line in
+                HStack {
+                    Text(line.food.name)
+                    Spacer()
+                    Text("\(line.item.grams.fr(0)) g").foregroundStyle(.secondary).monospacedDigit()
+                }
             }
-            .disabled(analyzing || images.count >= 6)
+            if !notes.isEmpty {
+                Text(notes).font(.subheadline).listRowBackground(Theme.warningSoft)
+            }
+        } header: {
+            Text("Ajouté au repas : \(carbs.fr()) g de glucides")
+        } footer: {
+            Text("Corrige la quantité ou l'aliment dans l'écran Repas. Une autre vue du même plat remplace cette liste.")
+        }
+    }
+
+    private var optionsSection: some View {
+        Section {
             HStack {
                 Text("Poids total, si tu l'as pesé")
                 Spacer()
@@ -392,153 +382,27 @@ struct PlateAnalysisView: View {
             .pickerStyle(.segmented)
             .disabled(analyzing)
             if let analyzedWith, analyzedWith != model, !analyzing {
-                Button("Relancer l'analyse avec \(model.name(for: store.settings.aiProvider))") {
-                    Task { await analyze() }
-                }
+                Button("Relancer l'analyse avec \(model.name(for: store.settings.aiProvider))") { Task { await analyze() } }
             }
         } footer: {
-            Text("\(model.name(for: store.settings.aiProvider)) : \(model.detail).\nRepère de taille : ta vaisselle enregistrée (module Vaisselle de la maison, dans la Configuration) ou, au restaurant, une carte bancaire posée à côté du plat. Une photo du dessus et une de côté donnent une meilleure estimation. Tous les plats des photos sont analysés.")
-        }
-
-    }
-
-    @ViewBuilder private var statusSection: some View {
-        if analyzing {
-            Section {
-                HStack {
-                    ProgressView()
-                    Text("Analyse de l'assiette par \(model.name(for: store.settings.aiProvider))…")
-                        .foregroundStyle(.secondary)
-                }
-            }
-        } else if let error {
-            Section {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                Button("Réessayer") { Task { await analyze() } }
-            }
-        }
-
-    }
-
-    @ViewBuilder private var resultSection: some View {
-        if analyzedWith != nil && !analyzing {
-            totalSection
-            linesSection
-            if !notes.isEmpty {
-                Section("Remarques de l'IA") {
-                    Text(notes)
-                        .font(.subheadline)
-                        .listRowBackground(Theme.warningSoft)
-                }
-            }
-        }
-
-    }
-
-    /// Plusieurs plats reconnus : le nom du plat s'affiche au-dessus de son premier aliment.
-    private func dishHeader(for line: PlateLine) -> String? {
-        guard let dish = line.dish, Set(lines.compactMap(\.dish)).count > 1,
-              lines.first(where: { $0.dish == dish })?.id == line.id else { return nil }
-        return dish
-    }
-
-    /// Identifiant de la ligne à remplacer, pour présenter le sélecteur d'aliment.
-    private struct ReplacedLine: Identifiable {
-        let id: UUID
-    }
-
-    /// Total estimé de l'assiette, en grand sur une carte sombre.
-    private var totalSection: some View {
-        let totals = totals
-        return Section {
-            VStack(alignment: .leading, spacing: 6) {
-                OverlineText("Estimation de l'assiette")
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(totals.carbs.fr()) g")
-                        .font(.system(size: 44, weight: .heavy, design: .rounded))
-                    Text("de glucides")
-                        .font(.headline)
-                        .foregroundStyle(Theme.heroMuted)
-                }
-                Text("\(totals.protein.fr(0)) g protéines · \(totals.kcal.fr(0)) kcal")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.heroMuted)
-            }
-            .padding(.vertical, 6)
-            .heroRows()
+            Text("\(model.name(for: store.settings.aiProvider)) : \(model.detail).")
         }
     }
 
-    private var linesSection: some View {
-        Section {
-            ForEach($lines) { $line in
-                let item = line.item
-                VStack(alignment: .leading, spacing: 6) {
-                    if let dish = dishHeader(for: line) {
-                        OverlineText(dish)
-                    }
-                    HStack {
-                        Text(line.food.name)
-                            .font(.headline)
-                        Spacer()
-                        TextField("0", value: $line.quantity.displayed(for: line.food, mode: line.mode), format: .number)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 56)
-                            .focused($keyboardFocused)
-                        ModeMenu(food: line.food, quantity: $line.quantity, mode: $line.mode)
-                    }
-                    MacroPills(carbs: item.carbs, protein: item.protein, kcal: item.kcal)
-                    HStack {
-                        if let confidence = line.confidence {
-                            confidencePill(confidence)
-                        }
-                        Spacer()
-                        Button("Changer") { replacingLine = line.id }
-                            .font(.caption.bold())
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 34)
-                            .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 10))
-                            .buttonStyle(.borderless)
-                    }
-                    if line.estimatedByAI {
-                        Text("Valeurs estimées par l'IA (absent de tes aliments)")
-                            .font(.caption)
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-            }
-            .onDelete { lines.remove(atOffsets: $0) }
-
-            Button {
-                addingFood = true
-            } label: {
-                Label("Ajouter un aliment oublié", systemImage: "plus")
-            }
-            .buttonStyle(SoftButtonStyle())
-            .padding(.vertical, 4)
-        } header: {
-            Text("Aliments proposés")
-        } footer: {
-            let totals = totals
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Total : \(totals.carbs.fr()) g glucides · \(totals.protein.fr()) g protéines · \(totals.kcal.fr(0)) kcal")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.primary)
-                Text("Estimation à titre indicatif : vérifie chaque aliment et chaque quantité, surtout les féculents. Glisse vers la gauche pour retirer un aliment. Le bolus est calculé ensuite dans l'écran Repas, avec tes réglages.")
-            }
+    /// Photo suivante : même plat (toutes ses vues repartent dans une seule demande) ou autre plat (liste à part).
+    private func nextPhoto(_ image: UIImage) {
+        guard images.count < 6 || nextChoice == .otherDish else { return }
+        switch nextChoice {
+        case .sameDish:
+            images.append(image)
+            analysisKind = .sameDish
+        case .otherDish:
+            images = [image]
+            analysisKind = .otherDish
         }
-    }
-
-    /// Confiance de l'IA : vert, orange ou rouge.
-    private func confidencePill(_ confidence: String) -> some View {
-        let (foreground, background): (Color, Color) = switch confidence {
-        case "haute": (Theme.good, Theme.goodSoft)
-        case "moyenne": (Theme.warning, Theme.warningSoft)
-        default: (Theme.danger, Theme.dangerSoft)
-        }
-        return Pill(text: "Confiance \(confidence)", foreground: foreground, background: background)
+        lines = []
+        notes = ""
+        Task { await analyze() }
     }
 
     private func analyze() async {
@@ -549,7 +413,8 @@ struct PlateAnalysisView: View {
         analyzing = true
         error = nil
         let used = model
-        let result = await PlateAnalyzer.analyze(images, weightGrams: weight, foods: store.foods, config: config.with(tier: used))
+        let kind = analysisKind
+        let result = await PlateAnalyzer.analyze(images, sameDish: images.count > 1, weightGrams: weight, foods: store.foods, config: config.with(tier: used))
         analyzing = false
         switch result {
         case .success(let estimate):
@@ -566,6 +431,13 @@ struct PlateAnalysisView: View {
             notes = estimate.notes
             analyzedWith = used
             ClaudeHistory.shared.add(.plate(estimate, model: used, provider: config.provider), image: images.first)
+            onApply(PlateApplication(
+                kind: kind,
+                photos: images.compactMap { $0.jpegData(compressionQuality: 0.8) },
+                estimate: estimate,
+                lines: lines.filter { $0.quantity > 0 }.map { ($0.food, $0.quantity, $0.mode) }))
+            // Ce plat est maintenant dans le repas : une relance le remplace.
+            analysisKind = .sameDish
         case .failure(let failure):
             error = failure.text
         }

@@ -69,14 +69,8 @@ struct SettingsView: View {
                     }
                 }
 
-                // Même réglage que la ligne « Alertes » du menu ☰ et que le bouton des réglages de Loop (AlertsMuteStore).
-                if let loop, !loop.alertsMuteChoices.isEmpty {
-                    Section {
-                        AlertsMuteSettingsSection(loop: loop)
-                    } footer: {
-                        Text("Le même interrupteur que « Alertes » dans le menu ☰ : coupées ici, elles le sont partout. Les alertes d'hypo sonnent toujours.")
-                    }
-                }
+                // Groupe « Alertes » (mode, coupure) : AlertsSettingsGroup.swift.
+                Section { AlertsSettingsLink(loop: loop) }
 
                 Section("Mon profil") {
                     SettingsLink(title: "Taille, poids et calories", symbol: "figure", color: Theme.kcal, soft: Theme.kcalSoft,
@@ -156,6 +150,10 @@ struct SettingsView: View {
                     SettingsLink(title: "Protéines", symbol: "fork.knife", color: Theme.protein, soft: Theme.proteinSoft,
                                  value: "\(store.settings.proteinGoal.fr(0)) g / jour") {
                         SettingsPage(title: "Protéines") { ProteinSection() }
+                    }
+                    SettingsLink(title: "Objectifs", symbol: "target", color: Theme.accent, soft: Theme.accentSoft,
+                                 value: GoalSettingsView.summary(store.settings)) {
+                        GoalSettingsView()
                     }
                     SettingsLink(title: "Repères par jour", symbol: "checklist", color: Theme.good, soft: Theme.goodSoft,
                                  value: "7 repères") {

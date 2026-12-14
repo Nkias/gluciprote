@@ -189,7 +189,7 @@ extension Glucoprot {
         return true
     }
 
-    /// Même enregistrement que l'écran Repas au stylo : glucides et dose notés dans Loop, repas gardé, brouillon effacé.
+    /// Même enregistrement que l'écran Repas au stylo : glucides notés dans Loop (jamais la dose, qui n'y entre que par la pompe), repas gardé, brouillon effacé.
     /// La dose est celle de la notification, celle que l'utilisateur a injectée : jamais recalculée.
     private func recordPreparedMeal(draftID: UUID, units: Double, carbs alertCarbs: Double, moment: MealMoment,
                                     alertDate: Date) async {
@@ -227,19 +227,15 @@ extension Glucoprot {
         // Glucides partis dans Loop : le brouillon est consommé tout de suite, même si l'app est suspendue
         // avant la fin (jamais revalidé, donc jamais de glucides en double).
         DraftDeletions.markDeleted([draftID])
-        let manualDose = await bridge.logBolus(units: units, date: now)
+        // Seuls les glucides partent dans Loop : la dose n'y entre que par la pompe (son journal fait foi).
         let reading = BolusPreview.freshReading(store: store.glucoseReadings, libre: libre.current?.reading, now: now)
         let meal = Meal(date: now, items: items, glucose: reading.map { BolusPreview.roundedGlucose($0, unit: store.settings.glucoseUnit) },
                         bolus: units, moment: draft.moment, byPen: bridge.isPumpConfigured ? true : nil)
-        store.commitMeal(meal, inLoop: true, loopCarbEntry: added.carbEntryID, manualDose: manualDose,
+        store.commitMeal(meal, inLoop: true, loopCarbEntry: added.carbEntryID, manualDose: nil, injectedByPump: true,
                          forecastContext: .init(insulinOnBoard: iob, carbsOnBoard: carbsOnBoard, advisedBolus: units, resugar: false),
                          delay: 0, monitor: monitor,
                          quantities: lines.map { (foodID: $0.food.id, quantity: $0.entry.quantity, mode: $0.entry.mode) },
                          draftID: draftID)
-        if !LoopMealLog.isLogged(bolus: units, manualDose: manualDose) {
-            await notifyNotRecorded("Repas enregistré, mais Loop n'a pas noté les \(units.fr(2)) U. Gluciprote les lui renverra : vérifie l'insuline active avant un autre bolus.",
-                                    title: "Dose pas encore notée dans Loop")
-        }
     }
 
     /// Loop relancé par « J'ai injecté » sans que Gluciprote ait pu démarrer : rien n'a été enregistré.

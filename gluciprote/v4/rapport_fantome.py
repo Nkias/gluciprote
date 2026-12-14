@@ -203,7 +203,7 @@ def recuperer(destination, appareil=None, executer=subprocess.run, aujourd_hui=N
             if sortie:
                 erreurs.append(sortie[-1])
     if not copies:
-        message = ("Aucun fichier récupéré : Loop v4 n'est peut-être pas encore installé sur l'iPhone de l'utilisateur, "
+        message = ("Aucun fichier récupéré : Loop v4 n'est peut-être pas encore installé sur l'iPhone de test, "
                    "ou l'iPhone est verrouillé / non connecté.")
     elif manquants:
         message = "Fichiers absents sur l'iPhone : " + ", ".join(manquants) + "."

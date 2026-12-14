@@ -68,15 +68,16 @@ enum CorrectionBoluses {
     /// rattaché au repas s'il est fait jusqu'à 45 min avant, ou jusqu'à 35 min après.
     static let preBolusWindow: TimeInterval = 45 * 60
 
-    /// Doses de Loop à compter dans les calculs de Gluciprote, selon le mode (règle de l'utilisateur, 04/12/2026) :
+    /// Doses de Loop à compter dans les calculs de Gluciprote, selon le mode (règle retenue) :
     /// - pompe pilotée par Loop : TOUT ce qui a été délivré (bolus faits à part, doses automatiques, écart de basale) ;
-    /// - mode PDM (pompe simulée) : seulement les bolus faits à part ou déclarés par l'utilisateur, seule insuline
-    ///   réellement reçue (les doses automatiques et les basales de la pompe simulée ne sont jamais arrivées).
+    /// - mode PDM (pompe simulée) : seulement ce que l'utilisateur a fait ou déclaré, seule insuline réellement reçue
+    ///   (bolus faits à part ou déclarés ; v94 : coupures déclarées et basales temporaires validées « à faire sur le
+    ///   PDM »). Les doses automatiques et les basales de la pompe simulée ne sont jamais arrivées.
     static func countedLoopDoses(_ deliveries: [InsulinDelivery], pilotsRealPump: Bool) -> [InsulinDelivery] {
         deliveries.filter { dose in
             switch dose.kind {
             case .bolus: return dose.units > 0 && (pilotsRealPump || !dose.automatic)
-            case .basal: return pilotsRealPump && (dose.netUnits ?? 0) != 0
+            case .basal: return (pilotsRealPump || dose.declared) && (dose.netUnits ?? 0) != 0
             }
         }
     }

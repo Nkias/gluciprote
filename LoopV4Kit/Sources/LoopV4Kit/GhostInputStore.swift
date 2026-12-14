@@ -8,8 +8,11 @@ import Foundation
 //   reste est identique ; `load()` reconstitue la fenêtre de 3 h ;
 // - `ghost-inputs-AAAA-MM-JJ.meals.json` : la liste des repas (90 jours) vue à la dernière boucle du jour, une
 //   seule fois par jour, réécrite seulement quand elle change ;
-// - les fichiers de plus de 14 jours sont supprimés au changement de jour ; l'ancien format (un fichier
-//   `ghost-inputs-AAAA-MM-JJ.json` réécrit en entier) est encore lu tant qu'il en reste.
+// - les fichiers de plus de 365 jours sont supprimés (le rejeu n'en relit que 14 jours) au changement de jour ; l'ancien format (un fichier
+//   `ghost-inputs-AAAA-MM-JJ.json` réécrit en entier) est encore lu tant qu'il en reste ;
+// - au changement de jour, chaque `.jsonl` de plus de 2 jours devient `.jsonl.lzfse` (v98, tâche 11), par la file
+//   des journaux (jamais dans le chemin de la boucle) ; l'original n'est supprimé qu'après écriture ET relecture
+//   identique de la copie compressée ; `load()` lit les deux formes.
 // `load()` rend à chaque entrée les repas antérieurs à son heure, en PARTAGEANT le même tableau entre les entrées
 // qui voient les mêmes repas (pas une copie de 90 jours de repas par entrée).
 // Une entrée contenant une valeur non finie n'est pas gardée (l'encodeur JSON la refuserait). Rien ici ne peut
@@ -18,7 +21,9 @@ import Foundation
 
 public final class GhostInputStore {
     static let prefix = "ghost-inputs-"
-    static let retentionDays = 14
+    static let retentionDays = 365
+    /// Les jours plus vieux que cela (en jours) sont compressés.
+    static let compressAfterDays = 2
 
     /// Ancien format : tout le jour dans un fichier réécrit à chaque boucle.
     private struct DayFile: Codable {
@@ -45,6 +50,8 @@ public final class GhostInputStore {
     private let lock = NSLock()
     /// Jour en cours et derniers repas écrits pour ce jour.
     private var currentDay: String?
+    /// Date et fuseau du dernier changement de jour : référence de la purge, même pour une compression en retard.
+    private var latestDayChange: (date: Date, zone: TimeZone)?
     private var writtenMeals: [MealRecord]?
     /// Glycémies de la dernière ligne écrite (fenêtre complète), pour n'écrire que les nouvelles.
     private var lastGlucose: [GlucosePoint]?
@@ -68,6 +75,7 @@ public final class GhostInputStore {
     /// Ancien format (lecture seule).
     func fileURL(day: String) -> URL { directory.appendingPathComponent("\(Self.prefix)\(day).json") }
     func linesURL(day: String) -> URL { directory.appendingPathComponent("\(Self.prefix)\(day).jsonl") }
+    func compressedURL(day: String) -> URL { directory.appendingPathComponent("\(Self.prefix)\(day).jsonl.lzfse") }
     func mealsURL(day: String) -> URL { directory.appendingPathComponent("\(Self.prefix)\(day).meals.json") }
 
     private static let encoder: JSONEncoder = {
@@ -86,9 +94,12 @@ public final class GhostInputStore {
         lock.withLock {
             if day != currentDay {
                 currentDay = day
+                latestDayChange = (input.date, input.timeZone)
                 writtenMeals = nil
                 lastGlucose = nil
                 deleteOld(before: input.date, timeZone: input.timeZone)
+                let (date, zone) = (input.date, input.timeZone)
+                JournalWriter.shared.perform { [self] in compressOld(before: date, timeZone: zone) }
             }
             var stored = Line(input: compact, delta: nil)
             if let previous = lastGlucose, let added = Self.newPoints(input.glucose, previous: previous, at: input.date) {
@@ -145,6 +156,49 @@ public final class GhostInputStore {
         try handle.write(contentsOf: data)
     }
 
+    /// Compresse (lzfse) les fichiers `.jsonl` de plus de `compressAfterDays` jours. L'original n'est supprimé
+    /// qu'après écriture de la copie, relecture et comparaison octet pour octet ; en cas d'échec, l'original reste
+    /// et la copie incomplète est retirée. Appelé par la file des journaux, jamais dans le chemin de la boucle.
+    func compressOld(before date: Date, timeZone: TimeZone) {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        guard let limitDate = cal.date(byAdding: .day, value: -Self.compressAfterDays, to: date) else { return }
+        let limit = Self.dayName(limitDate, timeZone: timeZone)
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names where name.hasPrefix(Self.prefix) && name.hasSuffix(".jsonl") {
+            let day = String(name.dropFirst(Self.prefix.count).prefix(10))
+            guard day.count == 10, day < limit else { continue }
+            // Jour déjà expiré (J − 365) : la compression, lancée en différé, ne le ressuscite pas.
+            if let latest = lock.withLock({ latestDayChange }),
+               day < Self.dayName(Self.expiryLimit(before: latest.date, timeZone: latest.zone), timeZone: latest.zone) { continue }
+            let source = directory.appendingPathComponent(name)
+            let target = compressedURL(day: day)
+            do {
+                let original = try Data(contentsOf: source)
+                let packed = try (original as NSData).compressed(using: .lzfse) as Data
+                try packed.write(to: target, options: .atomic)
+                let back = try (Data(contentsOf: target) as NSData).decompressed(using: .lzfse) as Data
+                guard back == original else {
+                    try? fm.removeItem(at: target)
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                try fm.removeItem(at: source)
+            } catch {
+                try? fm.removeItem(at: target)
+                lock.withLock { saveError = error }
+            }
+        }
+        // Par sécurité : une copie compressée d'un jour expiré créée pendant ce passage est purgée.
+        if let latest = lock.withLock({ latestDayChange }) { deleteOld(before: latest.date, timeZone: latest.zone) }
+    }
+
+    private static func expiryLimit(before date: Date, timeZone: TimeZone) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        return cal.date(byAdding: .day, value: -retentionDays, to: date) ?? date
+    }
+
     /// Supprime les fichiers de jours antérieurs à J − 14 (copies d'un contenu invalide comprises).
     private func deleteOld(before date: Date, timeZone: TimeZone) {
         var cal = Calendar(identifier: .gregorian)
@@ -164,6 +218,23 @@ public final class GhostInputStore {
     /// Toutes les entrées gardées, par ordre chronologique, avec les repas des 90 jours précédant chacune ; et
     /// les jours dont un fichier est illisible (ignorés).
     /// - Parameter only: jours à lire (« AAAA-MM-JJ ») ; nil = tous.
+    /// Entrées des `lastDays` derniers jours seulement (le rejeu et la reconstitution ne remontent pas plus loin,
+    /// alors que les fichiers sont gardés 365 jours) : jours comptés à partir du plus récent fichier présent.
+    public func load(lastDays: Int) -> (inputs: [GhostInput], unreadableDays: [String]) {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { $0.hasPrefix(Self.prefix) && !$0.contains(".corrupt-") }
+            .map { String($0.dropFirst(Self.prefix.count).prefix(10)) }.filter { $0.count == 10 }
+        guard let newest = names.max() else { return ([], []) }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.calendar = Calendar(identifier: .gregorian)
+        parser.timeZone = TimeZone(identifier: "UTC")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let end = parser.date(from: newest) else { return load() }
+        let wanted = Set((0...lastDays).map { parser.string(from: end.addingTimeInterval(-Double($0) * 86400)) })
+        return load(days: wanted)
+    }
+
     public func load(days only: Set<String>? = nil) -> (inputs: [GhostInput], unreadableDays: [String]) {
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
             .filter { $0.hasPrefix(Self.prefix) && !$0.contains(".corrupt-") }
@@ -188,8 +259,14 @@ public final class GhostInputStore {
                     readable = false
                 }
             }
-            if fm.fileExists(atPath: linesURL(day: day).path) {
-                if let data = try? Data(contentsOf: linesURL(day: day)) {
+            let hasPlain = fm.fileExists(atPath: linesURL(day: day).path)
+            let hasPacked = fm.fileExists(atPath: compressedURL(day: day).path)
+            if hasPlain || hasPacked {
+                // L'original, s'il est là, prime (compression en cours ou ratée).
+                let raw: Data? = hasPlain
+                    ? try? Data(contentsOf: linesURL(day: day))
+                    : (try? Data(contentsOf: compressedURL(day: day))).flatMap { try? ($0 as NSData).decompressed(using: .lzfse) as Data }
+                if let data = raw {
                     let decoder = JSONDecoder()
                     var decoded = 0, lines = 0
                     var previous: [GlucosePoint]?
@@ -236,8 +313,11 @@ public final class GhostInputStore {
 
     /// Rend à chaque entrée les repas de ses 90 derniers jours ; deux entrées qui voient les mêmes repas partagent
     /// le même tableau (copie à l'écriture de Swift : aucune copie réelle).
-    static func withMeals(_ inputs: [GhostInput], meals: [MealRecord]) -> [GhostInput] {
-        let sortedMeals = meals.sorted { $0.date < $1.date }
+    /// `announced` : annonces « Je mange » ajoutées comme repas quand aucun repas détaillé ne les couvre (lot 11).
+    static func withMeals(_ inputs: [GhostInput], meals: [MealRecord],
+                          announced: [AnnouncedMealEntry] = []) -> [GhostInput] {
+        let sortedMeals = GhostAnnouncedMeals.merge(meals, announced: announced,
+                                                    timeZone: inputs.first?.timeZone ?? .current).sorted { $0.date < $1.date }
         var lastBounds: (Int, Int)?
         var shared: [MealRecord] = []
         return inputs.sorted { $0.date < $1.date }.map { input in

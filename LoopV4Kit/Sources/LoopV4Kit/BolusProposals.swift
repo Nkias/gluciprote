@@ -12,7 +12,7 @@ public struct BolusProposal: Codable, Equatable, Sendable, Identifiable {
     public enum Kind: String, Codable, Sendable {
         /// Dose de repas « par habitude » de l'algorithme sur mesure (fractions de 2 U au plus).
         case meal
-        /// Repas saisi dans Gluciprote, ou dose estimée à l'heure habituelle du repas (décision de l'utilisateur du
+        /// Repas saisi dans Gluciprote, ou dose estimée à l'heure habituelle du repas (décision de conception du
         /// 19/11/2026) : proposée en semi-fermée ET en fermée, même sous 120 mg/dL (seul le verrou V1 est levé).
         case enteredMeal
         /// Semi-fermée (19/11/2026) : toute correction de l'algorithme choisi, plafonnée à 5 U. Fermée : correction
@@ -37,6 +37,12 @@ public struct BolusProposal: Codable, Equatable, Sendable, Identifiable {
     public var overriddenLocks: [SafetyLock]?
     /// Les verrous en clair avec leurs valeurs (« insuline active 9 U, limite 8 U »).
     public var lockDetails: String?
+    /// Dose de l'heure habituelle du repas (v98) : permet « Plus » et « Moins » sans tout recalculer. nil : autre dose.
+    public var habitual: MealTimeDose.Habitual?
+    /// Dose indiquée par l'utilisateur : un seul envoi de la dose entière, sans le plafond de 5 U des doses automatiques. nil : non.
+    public var unitsIndicated: Bool?
+    /// Origine de l'envoi (point 58) : nil pour les anciennes propositions (traitées comme automatiques sauf dose indiquée).
+    public var origin: DoseOrigin?
 
     public init(id: UUID = UUID(), date: Date, kind: Kind, units: Double, glucose: Double?, reason: String,
                 mode: LoopMode, simulated: Bool, validUntil: Date? = nil) {
@@ -75,7 +81,7 @@ public enum BolusProposals {
     public static let quietAfterRefusal: TimeInterval = 30 * 60
     /// Plafond absolu d'une dose validée, quelle que soit la décision (défense en profondeur).
     public static let maximumUnits = 2.0
-    /// Plafond d'une correction proposée (décision de l'utilisateur du 19/11/2026).
+    /// Plafond d'une correction proposée (décision de conception).
     public static let maximumCorrectionUnits = 5.0
 
     public static func maximumUnits(for kind: BolusProposal.Kind) -> Double {
@@ -199,6 +205,16 @@ public enum BolusProposals {
     }
 }
 
+public extension BolusProposal {
+    /// Fermée (v98, R9) : un verrou l'emporte, aucune action « Envoyer quand même ». Semi-fermée et ouverte : inchangé.
+    var lockWins: Bool { mode == .closed && !(overriddenLocks ?? []).isEmpty }
+
+    /// Carte d'une dose retenue par un verrou en fermée : « Aucune insuline envoyée : <raison simple> ».
+    var lockWinsMessage: String {
+        MealAutomaticPolicy.refusalText((lockDetails ?? "un verrou de sécurité est actif") + ".")
+    }
+}
+
 #if canImport(SwiftUI)
 import SwiftUI
 
@@ -210,16 +226,19 @@ public struct BolusProposalCard: View {
     let onRefuse: () -> Void
     /// « Modifier » (01/12/2026) : ouvre l'écran Bolus avec la dose proposée, à ajuster.
     let onModify: (() -> Void)?
+    /// Dose de l'heure du repas (v98) : « Moins » et « Plus » changent seulement la dose proposée.
+    let onChoose: ((MealTimeDose.Choice) -> Void)?
 
     public init(proposal: BolusProposal, onValidate: @escaping () -> Void, onRefuse: @escaping () -> Void,
-                onModify: (() -> Void)? = nil) {
+                onModify: (() -> Void)? = nil, onChoose: ((MealTimeDose.Choice) -> Void)? = nil) {
         self.proposal = proposal
         self.onValidate = onValidate
         self.onRefuse = onRefuse
         self.onModify = onModify
+        self.onChoose = onChoose
     }
 
-    private var locked: Bool { !(proposal.overriddenLocks ?? []).isEmpty }
+    private var locked: Bool { !(proposal.overriddenLocks ?? []).isEmpty && !proposal.lockWins }
 
     private var tint: Color { proposal.simulated ? .gray : .blue }
 
@@ -233,12 +252,36 @@ public struct BolusProposalCard: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if proposal.lockWins {
+                Text(proposal.lockWinsMessage)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(role: .destructive, action: onRefuse) {
+                    Text("Fermer").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            } else {
             if locked {
                 Text("⚠️ Verrou de sécurité : " + (proposal.lockDetails ?? "")
                      + ". Loop n'enverra la dose que si tu l'acceptes explicitement.")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let habitual = proposal.habitual, let onChoose, !proposal.simulated {
+                Text(MealTimeDose.cardText(moment: habitual.moment, units: proposal.units))
+                    .font(.subheadline.weight(.semibold))
+                HStack(spacing: 8) {
+                    Button { onChoose(.less) } label: {
+                        Text("Moins").font(.title3.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    Button { onChoose(.more) } label: {
+                        Text("Plus").font(.title3.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
             HStack(spacing: 8) {
                 Button(action: onValidate) {
@@ -256,6 +299,7 @@ public struct BolusProposalCard: View {
                     Text(locked ? "Ne rien envoyer" : "Refuser").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+            }
             }
         }
         .padding(12)

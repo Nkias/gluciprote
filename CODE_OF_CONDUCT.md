@@ -25,5 +25,5 @@ version 2.1 (licence CC BY 4.0).
 
 Les mainteneurs peuvent modifier, masquer ou supprimer les messages, tickets et contributions qui ne respectent
 pas ce code et bloquer leurs auteurs. Pour signaler un comportement, utilise le signalement de GitHub ou
-écris-nous dans une [Discussion](https://github.com/Nkias/gluciprot/discussions) si le sujet n'est pas sensible.
+écris-nous dans une [Discussion](https://github.com/Nkias/gluciprote/discussions) si le sujet n'est pas sensible.
 Les signalements sont traités avec discrétion.

@@ -4,8 +4,8 @@ import Foundation
 // - `ghost-journal.json` (fichier vivant) : décisions d'hier et d'aujourd'hui seulement (environ 300 Ko), plus
 //   celles datées du futur. C'est le seul fichier de décisions réécrit à chaque boucle.
 // - `ghost-decisions-AAAA-MM-JJ.json` : décisions d'un jour local passé, écrites une fois quand le jour sort du
-//   fichier vivant (environ 150 Ko), gardées 30 jours.
-// - `ghost-summaries.json` : au-delà de 30 jours, un résumé par jour (doses, glycémies, détections, repas saisis)
+//   fichier vivant (environ 150 Ko), gardées 365 jours.
+// - `ghost-summaries.json` : au-delà de 365 jours, un résumé par jour (doses, glycémies, détections, repas saisis)
 //   suffisant pour le rapport hebdomadaire et les critères d'activation ; gardé 400 jours.
 // Un fichier de jour illisible n'est jamais écrasé : copié à côté s'il est corrompu, laissé tel quel s'il est
 // seulement inaccessible (les décisions restent alors dans le fichier vivant, au plus 7 jours).
@@ -83,7 +83,7 @@ final class GhostArchive {
     static let dayPrefix = "ghost-decisions-"
     static let summariesName = "ghost-summaries.json"
     /// Jours gardés en détail (décisions complètes).
-    static let detailDays = 30
+    static let detailDays = 365
     /// Jours gardés en résumé.
     static let summaryDays = 400
 
@@ -192,7 +192,7 @@ final class GhostArchive {
         return file.days
     }
 
-    /// Les jours archivés de plus de 30 jours (avant `today` − 30) deviennent des résumés ; les résumés de plus de
+    /// Les jours archivés de plus de 365 jours (avant `today` − 365) deviennent des résumés ; les résumés de plus de
     /// 400 jours sont retirés. Un jour n'est supprimé qu'une fois son résumé écrit.
     func compact(today: String, timeZone: TimeZone, dayStart: (String) -> (Date, Date)?) {
         guard !readOnly else { return }

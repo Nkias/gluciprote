@@ -49,7 +49,14 @@ final class Store {
     var drafts: [MealDraft] { didSet { save() } }
     /// Modèles féculent · viande · légume de l'onglet Préparer.
     var mealModels: [MealModel] { didSet { save() } }
-    var glucoseReadings: [GlucoseReading] { didSet { save() } }
+    var glucoseReadings: [GlucoseReading] {
+        didSet {
+            // Seulement des mesures ajoutées : une ligne de journal (`AppendJournal`), pas tout le fichier.
+            if let added = pendingReadings { pendingReadings = nil; appendReadings(added) } else { save() }
+        }
+    }
+    /// Mesures en cours d'ajout, posées juste avant l'affectation de `glucoseReadings`.
+    @ObservationIgnored private var pendingReadings: [GlucoseReading]?
     /// Basales temporaires et suspensions saisies à la main.
     var basalOverrides: [BasalOverride] { didSet { save() } }
     /// Basales injectées au stylo quand la pompe est en panne (jamais envoyées à Loop).
@@ -73,14 +80,22 @@ final class Store {
     /// PDM, seulement les bolus faits à part ou déclarés (`CorrectionBoluses.countedLoopDoses`). Jamais enregistrées
     /// dans le fichier : la source reste Loop. Vide dans Gluciprote seule.
     @ObservationIgnored var loopBoluses: [InsulinDelivery] = []
+    /// Repas détectés par le détecteur CUSUM de Loop (8 derniers jours), pour sa courbe de comparaison. Vide sans Loop.
+    @ObservationIgnored var detectedMeals: [DetectedMealInfo] = []
 
     /// Repas pour TOUS les calculs d'insuline (prévisions, alertes, insuline active, analyses) : les repas saisis plus
     /// les bolus faits à part dans Loop (`CorrectionBoluses.mealsWithLoopBoluses`). Vision complète, jamais
     /// partielle : un pré-bolus de 15,5 U déclaré dans Loop le 04/12 était invisible pour Gluciprote.
     /// `meals` reste ce qui a été saisi (historique, synchro, export).
     var insulinMeals: [Meal] {
-        loopBoluses.isEmpty ? meals
-            : CorrectionBoluses.mealsWithLoopBoluses(meals: meals, deliveries: loopBoluses, links: LoopMealLog.links.byMeal)
+        // Les parts automatiques sont déjà dans le journal de pompe : le total affiché n'est pas une dose supplémentaire.
+        let entered = meals.map { meal in
+            var copy = meal
+            if copy.automaticEpisodeID != nil { copy.bolus = 0 }
+            return copy
+        }
+        return loopBoluses.isEmpty ? entered
+            : CorrectionBoluses.mealsWithLoopBoluses(meals: entered, deliveries: loopBoluses, links: LoopMealLog.links.byMeal)
     }
 
     /// Ce repas avec ses bolus faits à part dans Loop.
@@ -180,8 +195,7 @@ final class Store {
 
     init() {
         Self.prepareSharedFile()
-        if let data = try? Data(contentsOf: Self.fileURL),
-           let decoded = try? JSONDecoder().decode(Snapshot.self, from: data) {
+        if let decoded = Self.loadSnapshot() {
             // Comme une relecture : pesées supprimées écartées, poids des réglages sur la dernière pesée.
             let deleted = WeightDeletions.ids
             var snapshot = decoded
@@ -325,21 +339,19 @@ final class Store {
                  sleepNights: sleepNights)
     }
 
-    private func save() {
+    func save() {
         guard !isReloading else { return }
         var snapshot = snapshot
         // L'autre app a écrit entre-temps : on réunit plutôt que d'écraser ses ajouts.
         if let date = Self.fileDate, date > lastSync ?? .distantPast,
-           let data = try? Data(contentsOf: Self.fileURL),
-           let theirs = try? JSONDecoder().decode(Snapshot.self, from: data) {
+           let theirs = Self.loadSnapshot() {
             snapshot = Snapshot.merged(snapshot, theirs, deletedMeals: LoopMealLog.deletedMeals, deletedWeights: WeightDeletions.ids,
                                            deletedForecasts: ForecastDeletions.ids, deletedDrafts: DraftDeletions.ids)
             apply(snapshot)
         }
         snapshot.foods = DefaultFoods.corrected(snapshot.foods)
         do {
-            let data = try JSONEncoder().encode(snapshot)
-            try data.write(to: Self.fileURL, options: .atomic)
+            try Self.writeCompacted(snapshot, journalSize: AppendJournal.size(of: Self.journalURL))
             if saveError != nil { saveError = nil }
         } catch {
             let message = "\(error)"
@@ -398,12 +410,14 @@ final class Store {
         let known = Set(glucoseReadings.filter { $0.source.isSensor }.map { Int($0.date.timeIntervalSince1970 / 60) })
         let new = readings.filter { !known.contains(Int($0.date.timeIntervalSince1970 / 60)) }
         guard !new.isEmpty else { return }
+        pendingReadings = new
         glucoseReadings = (glucoseReadings + new).sorted { $0.date < $1.date }
     }
 
     func addManualReading(_ value: Double, unit: GlucoseUnit, at date: Date = .now) {
         var readings = glucoseReadings
         readings.append(GlucoseReading(date: date, mgdl: value / unit.fromMgdl, source: .manual))
+        pendingReadings = [readings[readings.count - 1]]
         glucoseReadings = readings.sorted { $0.date < $1.date }
     }
 

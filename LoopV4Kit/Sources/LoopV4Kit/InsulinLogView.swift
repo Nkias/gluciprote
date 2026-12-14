@@ -39,9 +39,9 @@ public final class InsulinLogViewModel: ObservableObject {
             let end = day.addingTimeInterval(24 * 3600)
             let ofDay = entries.filter { ($0.end ?? $0.date) > day && $0.date < end }
             var basal: Double?
+            // GLUCIPROTE: même fonction que l'écran Loop (LoopSummary.basalDelivered), L6-T4.
             if let rate = scheduledBasalRate, now.timeIntervalSince(day) < 14 * 24 * 3600 {
-                basal = DayReportBuilder.build(dayStart: day, now: min(now, end), timeZone: .current, entries: ofDay,
-                                               scheduledRate: rate, glucose: []).basalDelivered
+                basal = LoopSummary.basalDelivered(entries: entries, dayStart: day, now: now, scheduledRate: rate)
             }
             let report = DayReportBuilder.build(dayStart: day, now: min(now, end), timeZone: .current,
                                                 entries: ofDay.filter { $0.kind == .bolus }, scheduledRate: { _ in nil },
@@ -146,6 +146,7 @@ public struct InsulinLogView: View {
     @State private var purgeDate = Date()
     @State private var confirmPurge = false
     @State private var message: String?
+    @State private var detailRow: InsulinLogRow?
     private let ownNavigation: Bool
 
     struct ExportItem: Identifiable {
@@ -193,6 +194,9 @@ public struct InsulinLogView: View {
             } footer: {
                 Text("✅ Injecté : délivré par la pompe. 🖊 Déclaré : fait au PDM ou au stylo et noté dans Loop. ❌ Pas envoyé : rien n'est parti. « Injecté » ne montre que l'insuline réellement donnée ; « Tout » montre aussi les décisions de la boucle. Un bolus déclaré ou simulé se supprime en le balayant vers la gauche, pendant 20 h ; jamais un bolus délivré par la pompe.")
             }
+            if filter == .injected, let meals = MealDayStatusFeed.provider?(Date()) {
+                Section { MealDayStatusView(lines: meals.lines, summary: meals.summary) }
+            }
             if let report = DayReportStore.shared.latest {
                 DayReportSection(report: report)
             }
@@ -203,6 +207,8 @@ public struct InsulinLogView: View {
                 Section {
                     ForEach(day.rows) { row in
                         InsulinLogRowView(row: row)
+                            .contentShape(Rectangle())
+                            .onTapGesture { if row.pump != nil { detailRow = row } }
                             // Balayage vers la gauche : Face ID demandé aussitôt, il tient lieu de confirmation.
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if model.canRemoveBolus, row.deletableBolusID(now: Date()) != nil {
@@ -243,6 +249,9 @@ public struct InsulinLogView: View {
         }
         .refreshable { model.reload() }
         #if os(iOS)
+        .sheet(item: $detailRow) { row in
+            PumpDoseDetailSheet(row: row) { model.reload() }
+        }
         .sheet(item: $export) { item in
             ExportSheet(url: item.url) { completed in
                 export = nil
@@ -329,6 +338,11 @@ struct InsulinLogRowView: View {
                     Text(row.origin)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(tint)
+                    if let mark = row.pumpMark {
+                        Text(mark)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(row.pump?.confirmed == true ? .green : .orange)
+                    }
                     Spacer(minLength: 4)
                     if let label = row.delivery.label {
                         Text(label)
@@ -350,6 +364,63 @@ struct InsulinLogRowView: View {
 }
 
 #if os(iOS)
+/// Détail d'un bolus ou d'une correction vu par la pompe : programmé, délivré, ce que Loop comptait, début, fin
+/// estimée. « Annuler la correction » (Face ID) quand la ligne est une correction d'après la pompe : la dose ajoutée
+/// est retirée ou le bolus réécrit retrouve sa quantité d'origine. Rien n'est envoyé à la pompe.
+struct PumpDoseDetailSheet: View {
+    let row: InsulinLogRow
+    let onChange: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var message: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(Array(row.pumpDetailLines().enumerated()), id: \.offset) { _, line in
+                        HStack {
+                            Text(line.label)
+                            Spacer()
+                            Text(line.value).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text(row.summary)
+                }
+                if row.isCorrection, !row.correctionUndone, let id = row.correctionDiscrepancyID {
+                    Section {
+                        Button("Annuler la correction", role: .destructive) {
+                            authenticate(reason: "Annuler la correction d'après la pompe") {
+                                PumpCheckCommands.shared.undo?(id)
+                                onChange()
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+                if let message { Section { Text(message).foregroundStyle(.red) } }
+            }
+            .navigationTitle("Vu par la pompe")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Fermer") { dismiss() } } }
+        }
+    }
+
+    private func authenticate(reason: String, then action: @escaping () -> Void) {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            message = "Face ID ou code de l'iPhone indisponible : action refusée."
+            return
+        }
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
+            DispatchQueue.main.async {
+                if ok { action() } else { message = "Identification refusée : rien n'a changé." }
+            }
+        }
+    }
+}
+
 /// Partage du CSV ; `onFinish(true)` seulement si l'export est allé au bout (enregistré, envoyé).
 struct ExportSheet: UIViewControllerRepresentable {
     let url: URL

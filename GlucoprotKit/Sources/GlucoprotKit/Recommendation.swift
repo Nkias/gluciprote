@@ -58,8 +58,8 @@ enum Nutrient: String, CaseIterable, Identifiable {
         case .protein: settings.proteinGoal > 0 ? settings.proteinGoal : nil
         case .carbs: settings.carbGoal > 0 ? settings.carbGoal : nil
         case .satFat: CholesterolAnalysis.satFatMax(settings)
-        case .kcal: settings.energyNeeds?.goal
-        case .fiber: CholesterolAnalysis.fiberGoal
+        case .kcal: NutritionGoals.calorieGoal(settings, now: .now)
+        case .fiber: NutritionGoals.fiberGoal(settings)
         }
     }
 

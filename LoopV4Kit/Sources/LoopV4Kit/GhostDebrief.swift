@@ -313,11 +313,11 @@ public struct DebriefRecord: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// `<dossier du journal>/debriefs.json`, 120 jours gardés.
+/// `<dossier du journal>/debriefs.json`, 365 jours gardés.
 public final class DebriefStore: @unchecked Sendable {
-    static let retentionDays = 120.0
+    static let retentionDays = 365.0
     /// Au plus 400 débriefs (erreurs d'envoi comprises), les plus anciens partent d'abord.
-    static let maxRecords = 400
+    static let maxRecords = 1_200
 
     public static var defaultURL: URL {
         GhostJournal.journalURL.deletingLastPathComponent().appendingPathComponent("debriefs.json")
@@ -672,7 +672,7 @@ public final class GhostDebriefService: @unchecked Sendable {
         var proposals: [SettingsVersionRecord] = []
         if !changes.isEmpty {
             let store = GhostInputStore(directory: journalURL.deletingLastPathComponent())
-            let (inputs, unreadable) = store.load()
+            let (inputs, unreadable) = store.load(lastDays: GhostReconstruction.days)
             proposals = settings.propose(changes, inputs: inputs, skippedDays: unreadable, now: now)
         }
         let record = DebriefRecord(day: DebriefSchedule.dayName(day, timeZone: timeZone), createdAt: now,

@@ -260,9 +260,14 @@ enum ForecastJournal {
         let toMgdl = { (value: Double) in value / unit.fromMgdl }
         // La prévision telle qu'elle était au moment du repas : mesures et repas d'avant, ce repas compris.
         let mealsStart = meal.date.addingTimeInterval(-forecastMealsWindow)
-        let before = meals.filter { $0.id != meal.id && $0.date <= meal.date && $0.date >= mealsStart } + [meal]
+        let before = meals.filter { $0.id != meal.id && $0.date <= meal.date && $0.date >= mealsStart }.map { previous in
+            var copy = previous
+            if let episode = meal.automaticEpisodeID, copy.automaticEpisodeID == episode { copy.bolus = 0 }
+            return copy
+        } + [meal]
         let keptCurve = keepsCurve ? existing.first { $0.kind == .glucose } : nil
-        let forecast = keptCurve != nil ? nil : GlucoseForecast.make(
+        let unknownDelivery = meal.automaticEpisodeID != nil && meal.automaticDeliveredUnits == nil
+        let forecast = keptCurve != nil || unknownDelivery ? nil : GlucoseForecast.make(
             readings: Array(sensor.between(meal.date.addingTimeInterval(-forecastReadingsWindow), meal.date)),
             meals: before, settings: settings, now: meal.date)
 
@@ -315,7 +320,7 @@ enum ForecastJournal {
                 var sugarInputs = doseInputs
                 sugarInputs.advisedSugar = ResugarPrediction.advice(glucose: glucose, insulinOnBoard: iob, settings: settings, at: meal.date).suggested
                 // Bolus fait malgré l'hypo (vrai repas) : il compte dans la glycémie attendue à 1 h.
-                let expected = BolusCalculator.predictedGlucose(from: glucose, carbs: meal.carbs, bolus: meal.bolus, insulinOnBoard: iob, settings: settings,
+                let expected = unknownDelivery ? nil : BolusCalculator.predictedGlucose(from: glucose, carbs: meal.carbs, bolus: meal.bolus, insulinOnBoard: iob, settings: settings,
                                                                 at: meal.date)
                 if meal.carbs > 0 {
                     recorded.append(entry(.resugar, createdAt: meal.date, version: BolusCalculator.version, inputs: sugarInputs,
@@ -325,11 +330,11 @@ enum ForecastJournal {
             // Un bolus fait est noté, même pris en hypo avec le resucrage.
             if !context.resugar || meal.bolus > 0 {
                 doseInputs.advisedBolus = context.advisedBolus
-                doseInputs.doneBolus = meal.bolus
-                let expected = BolusCalculator.predictedGlucose(from: glucose, carbs: meal.carbs, bolus: meal.bolus, insulinOnBoard: iob, settings: settings,
+                doseInputs.doneBolus = unknownDelivery ? nil : meal.bolus
+                let expected = unknownDelivery ? nil : BolusCalculator.predictedGlucose(from: glucose, carbs: meal.carbs, bolus: meal.bolus, insulinOnBoard: iob, settings: settings,
                                                                 at: meal.date)
                 recorded.append(entry(.bolus, createdAt: meal.date, version: BolusCalculator.version, inputs: doseInputs,
-                                      predicted: expected.map { [.init(minutes: outcomeMinutes, value: toMgdl($0))] } ?? []))
+                                      predicted: unknownDelivery ? [] : expected.map { [.init(minutes: outcomeMinutes, value: toMgdl($0))] } ?? []))
             }
         }
 
@@ -382,6 +387,7 @@ enum ForecastJournal {
     /// Ce qui entre dans la courbe sur 3 h (`GlucoseForecast`) : l'heure, les glucides et le bolus du repas.
     private static func curveChanged(_ a: Meal, _ b: Meal) -> Bool {
         a.date != b.date || a.carbs != b.carbs || a.bolus != b.bolus
+            || a.automaticEpisodeID != b.automaticEpisodeID || a.automaticDeliveredUnits != b.automaticDeliveredUnits
     }
 
     /// Journal après une pesée : le pointillé parti de la pesée précédente, à la date de celle-ci. Une pesée du même

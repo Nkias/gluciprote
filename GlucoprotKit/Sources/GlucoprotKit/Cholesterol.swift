@@ -35,7 +35,6 @@ struct CholesterolAnalysis {
 
     enum Level { case good, warning, danger, info }
 
-    static let fiberGoal = 30.0
     static let days = 14
 
     let points: [Point]
@@ -45,9 +44,9 @@ struct CholesterolAnalysis {
     /// Aliments qui ont apporté le plus de graisses saturées sur 14 jours, avec leurs grammes.
     let satFatSources: [(name: String, grams: Double)]
 
-    /// Limite du jour : 10 % des calories de l'objectif (9 kcal par gramme de graisse), 20 g sans profil.
-    static func satFatMax(_ settings: Settings) -> Double {
-        settings.energyNeeds.map { ($0.goal * 0.10 / 9).rounded() } ?? 20
+    /// Limite du jour : réglée dans `NutritionGoals` (calories de l'objectif × pourcentage réglable, 20 g sans profil).
+    static func satFatMax(_ settings: Settings, now: Date = .now) -> Double {
+        NutritionGoals.satFatMax(settings, now: now)
     }
 
     static func make(results: [LipidResult], meals: [Meal], settings: Settings, now: Date = .now) -> CholesterolAnalysis {
@@ -100,6 +99,7 @@ struct CholesterolAnalysis {
         let satFat = items.reduce(0) { $0 + ($1.satFat ?? 0) }
         let fiber = items.reduce(0) { $0 + ($1.fiber ?? 0) }
         let max = satFatMax(settings)
+        let fiberGoal = NutritionGoals.fiberGoal(settings)
         var sources: [String: Double] = [:]
         for item in items { sources[Self.shortName(item.foodName), default: 0] += item.satFat ?? 0 }
         let top = sources.filter { $0.value >= 1 }.sorted { $0.value > $1.value }.prefix(5).map { (name: $0.key, grams: $0.value) }
@@ -154,7 +154,7 @@ struct CholesterolCard: View {
 
     var body: some View {
         let max = CholesterolAnalysis.satFatMax(settings)
-        let goal = CholesterolAnalysis.fiberGoal
+        let goal = NutritionGoals.fiberGoal(settings)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("Cholestérol", systemImage: "heart.text.square")
@@ -424,9 +424,9 @@ struct CholesterolTrend: View {
             Chart {
                 ForEach(days, id: \.day) { day in
                     BarMark(x: .value("Jour", day.day, unit: .day), y: .value("g", day.fiber))
-                        .foregroundStyle(day.fiber >= CholesterolAnalysis.fiberGoal ? Theme.good : Theme.carbs)
+                        .foregroundStyle(day.fiber >= NutritionGoals.fiberGoal(store.settings) ? Theme.good : Theme.carbs)
                 }
-                RuleMark(y: .value("Objectif", CholesterolAnalysis.fiberGoal))
+                RuleMark(y: .value("Objectif", NutritionGoals.fiberGoal(store.settings)))
                     .foregroundStyle(Theme.good)
                     .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
             }
@@ -456,7 +456,7 @@ struct CholesterolTrend: View {
                         dietCharts
                     }),
                     sentences: ["Trait rouge du premier graphe : objectif de LDL réglé, \(settings.ldlTarget.fr(2)) g/L.",
-                                "Graisses saturées : limite réglée \(max.fr(0)) g par jour. Fibres : objectif \(CholesterolAnalysis.fiberGoal.fr(0)) g par jour."],
+                                "Graisses saturées : limite réglée \(max.fr(0)) g par jour. Fibres : objectif \(NutritionGoals.fiberGoal(store.settings).fr(0)) g par jour."],
                     table: TrendTable(headers: ["Date", "Mesure", "Valeur", "Unité"], rows: rows))
             } title: {
                 Text("Cholestérol : prises de sang")
@@ -470,7 +470,7 @@ struct CholesterolTrend: View {
         } header: {
             Text("Graisses saturées et fibres, 30 jours")
         } footer: {
-            Text("Graisses saturées : \(max.fr(0)) g par jour au plus (trait rouge), elles font monter le LDL. Fibres : \(CholesterolAnalysis.fiberGoal.fr(0)) g par jour (trait vert), elles le font baisser.")
+            Text("Graisses saturées : \(max.fr(0)) g par jour au plus (trait rouge), elles font monter le LDL. Fibres : \(NutritionGoals.fiberGoal(store.settings).fr(0)) g par jour (trait vert), elles le font baisser.")
         }
     }
 

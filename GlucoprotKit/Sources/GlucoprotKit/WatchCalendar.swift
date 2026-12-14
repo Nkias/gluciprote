@@ -250,11 +250,12 @@ final class WatchCalendar {
         let settings = store.settings
         let heartRate = await health.latestHeartRate()
         let nextMeal = MealSchedule.nextMeal(settings: settings, meals: store.meals, now: now)
+        let pending = MealSchedule.pendingMoment(settings: settings, meals: store.meals, now: now)
         guard settings.tracksGlucose else {
             // Même calcul que l'îlot des calories (Santé, sinon estimation au prorata).
             let calories = await IslandController.shared.caloriesState(store: store, now: now, remember: false)
             return WatchCalendarFormat.calories(burnedKcal: calories.burnedKcal, eatenKcal: calories.eatenKcal,
-                                                heartRate: heartRate, nextMeal: nextMeal, now: now)
+                                                heartRate: heartRate, nextMeal: nextMeal, pendingMoment: pending, now: now)
         }
         // Glycémie, flèche et unité comme dans l'îlot (mesures du capteur, de Loop dans Loop).
         let state = IslandContent.make(form: .normal, readings: store.glucoseReadings, settings: settings, meals: store.insulinMeals,
@@ -269,6 +270,6 @@ final class WatchCalendar {
                                                     settings: settings)
         }
         return WatchCalendarFormat.diabetes(glucose: glucose, insulinOnBoard: insulin, heartRate: heartRate,
-                                            nextMeal: nextMeal, now: now)
+                                            nextMeal: nextMeal, pendingMoment: pending, now: now)
     }
 }

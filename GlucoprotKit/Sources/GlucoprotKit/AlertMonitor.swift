@@ -52,7 +52,11 @@ final class AlertMonitor {
         // Bolus faits à part dans Loop comptés (04/12/2026) : sans eux, un pré-bolus de 15,5 U déclaré dans Loop était
         // ignoré et la prévision annonçait 369 mg/dL pour un dîner bien couvert.
         let meals = store.insulinMeals
-        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: meals, settings: settings)
+        let now = Date.now
+        let nextMeal = Glucoprot.shared?.bridge.expectedMeals(now: now)
+            .filter { !$0.skipped && $0.start > now }.min { $0.start < $1.start }
+        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: meals, settings: settings, now: now,
+                                             nextExpectedMeal: nextMeal.map { (start: $0.start, label: $0.mealMoment.label) })
         // Repas récent : un vrai repas (une dose seule n'en est pas un), avec ses bolus faits à part.
         let recentMeal = meals
             .filter { $0.date <= .now && $0.date > Date.now.addingTimeInterval(-6 * 3600) && !$0.items.isEmpty && ($0.carbs >= 5 || $0.bolus > 0) }
@@ -83,10 +87,12 @@ final class AlertMonitor {
         guard !fresh.isEmpty else { return }
         alertCount += 1
         var anySound = false
+        let muted = LoopAlertsMute.isMuted()
         for alert in fresh {
             defaults.set(Date.now, forKey: key(alert))
             let silent = Self.isSilent(alert, settings: settings, readings: store.glucoseReadings, now: .now)
-            anySound = anySound || !silent
+            // Coupure « Alertes » de Loop : la notification est déjà filtrée, la vibration aussi (05/12/2026).
+            anySound = anySound || (!silent && !(muted && !LoopAlertsMute.keeps(alert.kind)) && !LoopAlertsMute.silencedByMode(alert.kind))
             await notify(alert, silent: silent)
         }
         // Vibration seulement si au moins une alerte sonne.
@@ -94,6 +100,7 @@ final class AlertMonitor {
     }
 
     /// Seuil (mg/dL) sous lequel une glycémie mesurée sonne toujours, même de nuit interrupteur coupé.
+    /// (Voir aussi `LoopAlertsMute` : coupure choisie dans Loop.)
     nonisolated static let nightFloor = 55.0
 
     /// Interrupteurs « Son des alarmes d'hyper » et « Son des alarmes d'hypo la nuit (0 h – 6 h) » : l'alerte
@@ -292,5 +299,38 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.notification.request.identifier.hasPrefix(MonthlyReview.prefix) else { return }
         await MainActor.run { onOpenAnalysis?() }
+    }
+}
+
+/// Coupure « Alertes » choisie dans Loop (clé partagée de l'App Group, écrite par `AlertsMuteStore` de LoopV4Kit).
+/// Les notifications sont filtrées côté Loop ; ce qui sonne ou vibre SANS notification (vibration du bandeau,
+/// alerte de l'îlot) doit la lire ici. L'hypo sonne toujours. Gluciprote seule : jamais coupée.
+enum LoopAlertsMute {
+    static let key = "loopv4.alertsMutedUntil"
+
+    static func isMuted(now: Date = .now, defaults: UserDefaults? = UserDefaults(suiteName: AppGroup.identifier)) -> Bool {
+        guard let end = defaults?.object(forKey: key) as? Date else { return false }
+        return end > now
+    }
+
+    /// Alertes qui sonnent malgré la coupure (même liste que `AlertsMuteStore.keptIdentifiers`).
+    static func keeps(_ kind: ForecastAlert.Kind) -> Bool { [.hypoNow, .hypo, .fastFall].contains(kind) }
+
+    /// Mode « Toutes / Essentielles » (clé de `AlertsModeStore`, App Group). Absent, illisible ou inconnu = Toutes.
+    static let modeKey = "loopv4.alertsMode"
+
+    static func isEssentialMode(defaults: UserDefaults? = UserDefaults(suiteName: AppGroup.identifier)) -> Bool {
+        defaults?.string(forKey: modeKey) == "essential"
+    }
+
+    /// Alertes qui restent essentielles (même classement que `AlertsCatalog` de LoopV4Kit) : glycémie basse réelle ou
+    /// prévue, chute rapide, hyper qui dure, panne de pompe. Les autres sonnent en mode « Toutes » seulement.
+    static func isEssential(_ kind: ForecastAlert.Kind) -> Bool {
+        [.hypoNow, .hypo, .fastFall, .hyper, .pumpFailure].contains(kind)
+    }
+
+    /// Vrai si le mode « Essentielles » fait taire cette alerte (la notification et le journal ne sont pas touchés).
+    static func silencedByMode(_ kind: ForecastAlert.Kind, defaults: UserDefaults? = UserDefaults(suiteName: AppGroup.identifier)) -> Bool {
+        isEssentialMode(defaults: defaults) && !isEssential(kind)
     }
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Journal de qui pilotait la pompe (mode de boucle et algorithme), pour la bande « Boucle » de l'onglet Suivi.
-/// Une ligne à chaque changement ; 100 jours gardés. Affichage seulement.
+/// Une ligne à chaque changement ; 365 jours gardés. Affichage seulement.
 public final class PilotLog: @unchecked Sendable {
     public struct Entry: Codable, Equatable, Sendable {
         public var date: Date
@@ -15,7 +15,7 @@ public final class PilotLog: @unchecked Sendable {
     }
 
     public static let shared = PilotLog()
-    public static let keptDays = 100.0
+    public static let keptDays = 365.0
 
     private let url: URL?
     private let lock = NSLock()
@@ -39,7 +39,7 @@ public final class PilotLog: @unchecked Sendable {
         var entries = load()
         guard entries.last?.label != label else { return }
         entries.append(Entry(date: now, label: label))
-        // Les lignes de plus de 100 jours partent, sauf la dernière (l'état en cours).
+        // Les lignes de plus de 365 jours partent, sauf la dernière (l'état en cours).
         let recent = entries.dropLast().filter { now.timeIntervalSince($0.date) <= Self.keptDays * 86400 }
         entries = recent + entries.suffix(1)
         cache = entries

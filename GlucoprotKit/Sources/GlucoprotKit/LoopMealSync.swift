@@ -117,6 +117,8 @@ enum LoopMealSync {
                 continue
             }
             guard meal.date >= oldest else { continue }
+            // « Ajouter sans dose » : jamais de glucides ni de dose vers Loop, même modifié ensuite.
+            guard meal.loopWithoutDose != true else { continue }
             // Un repas lié à plusieurs entrées n'est pas recopié : on ne saurait pas laquelle garder.
             if !link.carbsReadOnly, link.carbSyncIDs.count == 1, let carbID = link.carbSyncIDs.first {
                 if meal.carbs < carbsTolerance {

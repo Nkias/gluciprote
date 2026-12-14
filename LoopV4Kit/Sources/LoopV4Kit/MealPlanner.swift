@@ -39,7 +39,7 @@ public struct MealEpisode: Codable, Equatable, Sendable {
     }
 }
 
-/// Alerte « L'utilisateur mange-t-il ? » : toute alerte arrête l'épisode.
+/// Alerte « l'utilisateur mange-t-il ? » : toute alerte arrête l'épisode.
 public enum MealAlert: String, Codable, Sendable {
     case falling, riseStalled, riseTooStrong, unusualTime, noRiseAtUsualTime
 }
@@ -74,6 +74,8 @@ public enum MealPlanner {
     ///     fantôme et le semi-fermé (calcul normal, `insufficientHistory` reporté dans l'épisode).
     ///   - ignoreEnteredMeals: `true` pour le fantôme (`EngineMode.ghost`) : un repas saisi n'arrête ni la
     ///     détection ni le pré-bolus (seul, le fermé ne verrait pas la saisie). `false` en semi-fermé et fermé.
+    ///   - Montée : `input.mealDetectorRise` non nil (détecteur choisi par l'utilisateur, phase H) remplace SEULEMENT la
+    ///     confirmation de la montée ; fenêtres, anomalies, plafonds, garantie sans repas et verrous sont inchangés.
     public static func step(input: GhostInput, habits: [MealHabit], state: MealEpisode?,
                             previousMealDoses: [(date: Date, units: Double)], unforecastDoses: Double,
                             requireFullHistory: Bool, settings: AlgorithmSettings = .default,
@@ -95,6 +97,11 @@ public enum MealPlanner {
         let past = input.glucose.filter { $0.date <= now && $0.mgdl.isFinite }.sorted { $0.date < $1.date }
         let current = past.last?.mgdl
         let slope15 = SafetyLocks.glucoseSlope(past, over: 15, at: now)
+        let override = input.mealDetectorRise
+        func rise(inWindow: Bool) -> Bool {
+            if let override { return override }
+            return riseConfirmed(slope15, current: current ?? 0, inWindow: inWindow, settings: settings)
+        }
         // Glycémies parfois espacées de 15 min : sans pente sur 10 min, celle sur 15 min.
         let slope10 = SafetyLocks.glucoseSlope(past, over: 10, at: now) ?? slope15
         // Repas saisi dans les 90 dernières minutes, jamais un repas daté du futur.
@@ -125,9 +132,8 @@ public enum MealPlanner {
             if recentMeal { e.stopped = true; return (0, e, nil) }
             let deadline = e.expectedStart.addingTimeInterval(noRiseDelay * 60)
             // Montée confirmée au plus tard à l'échéance (une montée vue ensuite ne rouvre rien).
-            if e.riseConfirmedAt == nil, now <= deadline, let current,
-               riseConfirmed(slope15, current: current, inWindow: isInWindow(now, start: e.expectedStart),
-                             settings: settings) {
+            if e.riseConfirmedAt == nil, now <= deadline, current != nil,
+               rise(inWindow: isInWindow(now, start: e.expectedStart)) {
                 e.riseConfirmedAt = now
             }
             // Échéance du pré-bolus : pas de montée à début + 25 min → arrêt définitif.
@@ -187,7 +193,7 @@ public enum MealPlanner {
         // Montée sans épisode : repas détecté.
         let windowed = todays.filter { isInWindow(now, start: $0.start) }
             .min { abs($0.start.timeIntervalSince(now)) < abs($1.start.timeIntervalSince(now)) }
-        guard riseConfirmed(slope15, current: current, inWindow: windowed != nil, settings: settings) else { return (0, nil, nil) }
+        guard rise(inWindow: windowed != nil) else { return (0, nil, nil) }
         guard let (habit, start) = windowed else {
             // Hors des heures habituelles : alerte, aucune dose.
             let e = MealEpisode(moment: suggestedMoment(now, timeZone: input.timeZone), dayKind: kind,
@@ -212,7 +218,7 @@ public enum MealPlanner {
     }
 
     /// Raison du petit-déjeuner manuel ce jour-là : samedi ou dimanche, ou jour de vacances ; `nil` sinon
-    /// (jours fériés non compris : règle de l'utilisateur, samedi et dimanche seulement).
+    /// (jours fériés non compris : règle retenue, samedi et dimanche seulement).
     public static func manualBreakfastReason(_ date: Date, timeZone: TimeZone, vacations: [VacationPeriod]) -> String? {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
@@ -298,7 +304,7 @@ public enum MealPlanner {
 
     /// Montée confirmée : ≥ +1,5 mg/dL/min (réglable) sur 15 min dans la fenêtre habituelle, sinon ≥ +2
     /// (réglable) et glycémie > 140.
-    private static func riseConfirmed(_ slope15: Double?, current: Double, inWindow: Bool,
+    static func riseConfirmed(_ slope15: Double?, current: Double, inWindow: Bool,
                                       settings: AlgorithmSettings) -> Bool {
         guard let slope = slope15 else { return false }
         return inWindow ? slope >= settings.riseSlopeInWindow

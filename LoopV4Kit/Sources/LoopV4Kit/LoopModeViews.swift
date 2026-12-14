@@ -54,21 +54,43 @@ public struct LoopModeBannerView: View {
     private let onBolus: (() -> Void)?
     /// Ligne « Piloté par … » (ou pompe sur le PDM) touchée : renvoie vers le seul écran où cela se change.
     private let onPilotTapped: (() -> Void)?
+    /// « Je mange », sous « Faire un bolus » : ouvre l'écran « Je mange » (nil : pas de bouton).
+    private let onAnnouncedMeal: (() -> Void)?
+    /// « Revenir en fermée » (boucle ouverte d'office par la garde capteur) : nil, pas de bouton.
+    private let onResumeLoop: (() -> Void)?
     /// Basale en cours et dernier bolus, d'un coup d'œil (nil : pas affiché).
     private let insulinStatus: InsulinStatus?
 
     public init(banner: LoopModeBanner, busy: Bool = false, insulinStatus: InsulinStatus? = nil,
                 onModeTapped: @escaping () -> Void = {},
                 onCutButton: @escaping () -> Void, onCancelDeclaration: @escaping () -> Void = {},
-                onBolus: (() -> Void)? = nil, onPilotTapped: (() -> Void)? = nil) {
+                onBolus: (() -> Void)? = nil, onPilotTapped: (() -> Void)? = nil,
+                onAnnouncedMeal: (() -> Void)? = nil, onResumeLoop: (() -> Void)? = nil) {
+        self.onResumeLoop = onResumeLoop
         self.onBolus = onBolus
         self.onPilotTapped = onPilotTapped
+        self.onAnnouncedMeal = onAnnouncedMeal
         self.banner = banner
         self.insulinStatus = insulinStatus
         self.busy = busy
         self.onModeTapped = onModeTapped
         self.onCutButton = onCutButton
         self.onCancelDeclaration = onCancelDeclaration
+    }
+
+    /// « Je mange », juste sous « Faire un bolus » : absent tant que le bandeau n'a pas de action à lui donner.
+    @ViewBuilder
+    private var announcedMealButton: some View {
+        if let onAnnouncedMeal {
+            Button(action: onAnnouncedMeal) {
+                Label("Je mange", systemImage: "fork.knife")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.blue)
+            .controlSize(.large)
+            .accessibilityIdentifier("announcedMealButton")
+        }
     }
 
     public var body: some View {
@@ -91,6 +113,15 @@ public struct LoopModeBannerView: View {
                 }
             }
             .disabled(busy)
+            if let onResumeLoop, let resume = banner.resumeButton {
+                Button(action: onResumeLoop) {
+                    Label(resume, systemImage: "arrow.uturn.backward.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy)
+            }
             if let onBolus {
                 Button(action: onBolus) {
                     Label("Faire un bolus", systemImage: "syringe")
@@ -100,6 +131,7 @@ public struct LoopModeBannerView: View {
                 .buttonStyle(.bordered)
                 .tint(.orange)
             }
+            announcedMealButton
             if let insulinStatus {
                 // Toujours sur deux lignes : dans la cellule de Loop (UIHostingConfiguration), un ViewThatFits
                 // mesurait une hauteur énorme et n'affichait que les icônes.
@@ -249,6 +281,8 @@ public struct LoopModeSettingsView: View {
     @State private var pilot = PumpPilotStore().pilot
     @State private var pendingPilot: PumpPilot?
     @State private var algorithm = AutomaticAlgorithmStore().algorithm
+    @State private var detectorChoice = MealDetectorChoiceStore().choice
+    @State private var detectorSettings = MealDetectorSettings.load()
     @State private var authenticationError: String?
 
     public init(model: LoopModeModel, pumpSimulated: @escaping () -> Bool,
@@ -284,13 +318,72 @@ public struct LoopModeSettingsView: View {
         }
     }
 
+    /// Détection des repas (05/12/2026) : quel détecteur confirme la montée d'un repas dans la décision. Toujours
+    /// derrière Face ID ; la référence par défaut ; les détecteurs CUSUM ne comptent qu'avec des réglages validés.
+    private var mealDetectorSection: some View {
+        let readiness = { (choice: MealDetectorChoice) in MealDetectorObserver.shared.readiness(for: choice.rawValue) }
+        return Section {
+            ForEach(MealDetectorChoice.allCases, id: \.self) { candidate in
+                Button {
+                    guard candidate != detectorChoice else { return }
+                    authenticate("Changer le détecteur de repas de la décision") {
+                        try? MealDetectorChoiceStore().set(candidate)
+                        detectorChoice = MealDetectorChoiceStore().choice
+                    }
+                } label: {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(candidate.label).foregroundStyle(.primary)
+                            if candidate != .reference {
+                                let unmet = readiness(candidate).unmet
+                                Text(unmet.isEmpty ? "Conditions conseillées remplies (repas saisis à vérifier dans le rapport)."
+                                     : "Conseillé avant de le choisir : " + unmet.joined(separator: ", ") + ".")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if candidate == detectorChoice {
+                            Image(systemName: "checkmark").accessibilityLabel("Détecteur en vigueur")
+                        }
+                    }
+                }
+            }
+            if let previous = MealDetectorChoiceStore().previous, previous != detectorChoice {
+                Button("Revenir à : \(previous.label)") {
+                    authenticate("Revenir au détecteur de repas précédent") {
+                        try? MealDetectorChoiceStore().set(previous)
+                        detectorChoice = MealDetectorChoiceStore().choice
+                    }
+                }
+            }
+            if detectorSettings.calibratedAt != nil && !detectorSettings.validated {
+                Button("Valider les réglages calibrés du détecteur") {
+                    authenticate("Valider les réglages calibrés du détecteur de repas") {
+                        var s = detectorSettings
+                        s.validated = true
+                        try? s.save()
+                        detectorSettings = MealDetectorSettings.load()
+                    }
+                }
+            }
+        } header: {
+            Text("Détection des repas")
+        } footer: {
+            Text("Tous les détecteurs tournent en observation et sont comparés. Le détecteur choisi ne fait que confirmer "
+                 + "la montée d'un repas : doses, plafonds et verrous restent ceux d'aujourd'hui. "
+                 + (detectorChoice != .reference && !detectorSettings.validated
+                    ? "Réglages du détecteur non validés : la détection actuelle reste utilisée."
+                    : "Boucle ouverte : décisions simulées (fantôme)."))
+        }
+    }
+
     /// Coupure de basale commandée à la pompe par Loop, pas encore reprise : le passage au PDM attend la reprise.
     private var pumpCutInProgress: Bool { BasalCutStore().current?.kind.commandsPump == true }
 
     public var body: some View {
         List {
             Section {
-                Picker("Pompe pilotée par", selection: Binding(get: { pilot }, set: { if $0 != pilot { pendingPilot = $0 } })) {
+                Picker(LoopModeTexts.pumpCommandedByLabel, selection: Binding(get: { pilot }, set: { if $0 != pilot { pendingPilot = $0 } })) {
                     ForEach(PumpPilot.allCases) { Text($0.title).tag($0) }
                 }
                 .confirmationDialog(pendingPilot == .loop ? "La pompe est-elle appairée à Loop ?" : "Le PDM pilote la pompe ?",
@@ -376,6 +469,14 @@ public struct LoopModeSettingsView: View {
                 }
             }
 
+            mealDetectorSection
+
+            AnnouncedMealSettingsSection()
+
+            PumpCheckSettingsSection()
+
+            SplitBolusSection()
+
             Section {
                 ForEach(LoopMode.allCases) { mode in
                     Button {
@@ -442,5 +543,88 @@ public struct LoopModeSettingsView: View {
     private var confirmation: (title: String, message: String, button: String)? {
         pending.map { LoopModePolicy.confirmation(to: $0, pumpSimulated: pumpSimulated,
                                                   automaticDeliveryAllowed: automaticDeliveryAllowed) }
+    }
+}
+
+/// Réglages de « Je mange » : taille et part par type, par pas de 5 % (taille ×0,05). Modifiables seulement après
+/// Face ID, comme la section « Détection des repas ». Rien ici n'envoie d'insuline.
+public struct AnnouncedMealSettingsSection: View {
+    @State private var settings = AnnouncedMealSettingsStore().settings
+    @State private var authenticationError: String?
+
+    public init() {}
+
+    /// Face ID (ou code de l'iPhone) avant tout changement de réglage.
+    private func authenticate(_ reason: String, then action: @escaping () -> Void) {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            authenticationError = "Face ID ou code de l'iPhone indisponible : réglage refusé."
+            return
+        }
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
+            DispatchQueue.main.async {
+                if ok { action() } else { authenticationError = "Identification refusée : rien n'a changé." }
+            }
+        }
+    }
+
+    private func change(_ type: AnnouncedMealType, size sizeDelta: Double = 0, share shareDelta: Double = 0) {
+        authenticate("Modifier les réglages de « Je mange »") {
+            var new = settings
+            new.size[type] = ((new.size[type] ?? 1) + sizeDelta).rounded(toPlaces: 2)
+            new.share[type] = ((new.share[type] ?? 0.5) + shareDelta).rounded(toPlaces: 2)
+            let store = AnnouncedMealSettingsStore()
+            try? store.set(new)
+            settings = store.settings
+        }
+    }
+
+    private func percent(_ value: Double) -> String { "\(Int((value * 100).rounded())) %" }
+
+    private func factor(_ value: Double) -> String {
+        "×" + String(format: "%.2f", value).replacingOccurrences(of: ".", with: ",")
+    }
+
+    public var body: some View {
+        Section {
+            ForEach(AnnouncedMealType.allCases, id: \.self) { type in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(type.label).font(.headline)
+                    Text(type.explanation).font(.caption).foregroundStyle(.secondary)
+                    if !(type == .apero || type == .gouter) {
+                        Stepper("Taille : \(factor(settings.size[type] ?? 1))",
+                                onIncrement: { change(type, size: 0.05) },
+                                onDecrement: { change(type, size: -0.05) })
+                    }
+                    Stepper((type == .apero || type == .gouter ? "Part de l'en-cas : " : "Dose de départ : ")
+                            + percent(settings.share[type] ?? 0.5),
+                            onIncrement: { change(type, share: 0.05) },
+                            onDecrement: { change(type, share: -0.05) })
+                    // Effet réel (taille × part) : le grignotage par défaut donne 15 % d'un repas habituel, pas 60 %.
+                    if let effect = settings.firstShareOfUsualMeal(type) {
+                        Text("Soit \(percent(effect)) d'un repas habituel au départ.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            if let authenticationError {
+                Text(authenticationError).font(.caption).foregroundStyle(.red)
+            }
+        } header: {
+            Text("Je mange")
+        } footer: {
+            Text("La taille multiplie les glucides de ton habitude. Le premier geste passe toujours par l'écran Bolus "
+                 + "(Face ID), la suite par l'envoi automatique. Plafonds et verrous restent ceux d'aujourd'hui.")
+        }
+    }
+}
+
+private extension Double {
+    /// Évite la dérive des pas de 0,05 cumulés.
+    func rounded(toPlaces places: Int) -> Double {
+        let factor = pow(10.0, Double(places))
+        return (self * factor).rounded() / factor
     }
 }

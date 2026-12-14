@@ -17,11 +17,16 @@ public struct LoopSummaryInput: Sendable {
     public var lastGlucose: Date?
     public var reservoir: Double?
     public var patchEnd: Date?
+    /// Une ligne par repas du jour (L6-T2), vide si l'heure des repas ou les repas sont inconnus.
+    public var mealLines: [MealDayStatus.Line]
+    /// « Repas saisis : aucun » ou « 2 repas, 74 g » ; nil : inconnu.
+    public var mealSummary: String?
 
     public init(pilot: PumpPilot, now: Date, insulinStatus: InsulinStatus, lastLoop: Date? = nil,
                 insulinOnBoard: Double? = nil, todayBolus: Double? = nil, todayBasal: Double? = nil,
                 carbsOnBoard: Double? = nil, lastCarbsDate: Date? = nil, lastCarbsGrams: Double? = nil,
-                lastGlucose: Date? = nil, reservoir: Double? = nil, patchEnd: Date? = nil) {
+                lastGlucose: Date? = nil, reservoir: Double? = nil, patchEnd: Date? = nil,
+                mealLines: [MealDayStatus.Line] = [], mealSummary: String? = nil) {
         self.pilot = pilot
         self.now = now
         self.insulinStatus = insulinStatus
@@ -35,6 +40,8 @@ public struct LoopSummaryInput: Sendable {
         self.lastGlucose = lastGlucose
         self.reservoir = reservoir
         self.patchEnd = patchEnd
+        self.mealLines = mealLines
+        self.mealSummary = mealSummary
     }
 }
 
@@ -56,6 +63,9 @@ public struct LoopSummary: Equatable, Sendable {
     }
 
     public var blocks: [Block]
+    /// Repas du jour, affichés sous la glycémie en tête de l'écran (L6-T2).
+    public var mealLines: [MealDayStatus.Line] = []
+    public var mealSummary: String?
 
     static let unknown = "—"
     /// Au-delà, la boucle ou le capteur sont en retard.
@@ -88,9 +98,9 @@ public struct LoopSummary: Equatable, Sendable {
             lastMeal = unknown
         }
 
-        return LoopSummary(blocks: [
+        var summary = LoopSummary(blocks: [
             Block(title: "BOUCLE", rows: [
-                Row(label: "Pompe pilotée par", value: input.pilot.title, isWarning: false),
+                Row(label: LoopModeTexts.pumpCommandedByLabel, value: input.pilot.title, isWarning: false),
                 Row(label: "Dernière boucle", value: loopAge.map(ago) ?? unknown, isWarning: (loopAge ?? 0) > staleDelay),
             ]),
             Block(title: "INSULINE", rows: [
@@ -113,6 +123,30 @@ public struct LoopSummary: Equatable, Sendable {
                     isWarning: patchLeft.map { $0 < patchWarning } ?? false),
             ]),
         ])
+        summary.mealLines = input.mealLines
+        summary.mealSummary = input.mealSummary
+        return summary
+    }
+
+    /// Basale délivrée un jour donné, calculée à partir des doses du journal (L6-T4). Une seule source : l'écran Loop
+    /// et le bilan du Log la lisent ici (deux calculs différents donnaient des totaux différents). nil si la basale
+    /// programmée est inconnue.
+    public static func basalDelivered(entries: [InsulinLogEntry], dayStart: Date, now: Date, timeZone: TimeZone = .current,
+                                      scheduledRate: (Date) -> Double?) -> Double? {
+        guard scheduledRate(dayStart) != nil else { return nil }
+        let end = dayStart.addingTimeInterval(24 * 3600)
+        let ofDay = entries.filter { ($0.end ?? $0.date) > dayStart && $0.date < end }
+        return DayReportBuilder.build(dayStart: dayStart, now: min(now, end), timeZone: timeZone, entries: ofDay,
+                                      scheduledRate: scheduledRate, glucose: []).basalDelivered
+    }
+
+    /// Basale délivrée depuis minuit.
+    public static func todayBasal(entries: [InsulinLogEntry], now: Date, timeZone: TimeZone = .current,
+                                  scheduledRate: (Date) -> Double?) -> Double? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return basalDelivered(entries: entries, dayStart: calendar.startOfDay(for: now), now: now, timeZone: timeZone,
+                              scheduledRate: scheduledRate)
     }
 
     private static func units(_ value: Double?) -> String {
@@ -154,6 +188,7 @@ public struct LoopSummaryView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            MealDayStatusView(lines: summary.mealLines, summary: summary.mealSummary)
             ForEach(summary.blocks, id: \.title) { block in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(block.title)

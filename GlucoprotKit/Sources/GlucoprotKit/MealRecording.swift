@@ -7,12 +7,12 @@ extension Store {
     /// `loopCarbEntry` : l'entrée de glucides créée dans Loop pour ce repas ; `manualDose` : la dose notée dans Loop
     /// (`logBolus`). `delay` : minutes entre le bolus et le repas, pour le contrôle après le repas.
     @MainActor
-    func commitMeal(_ meal: Meal, inLoop: Bool, loopCarbEntry: UUID?, manualDose: String?,
+    func commitMeal(_ meal: Meal, inLoop: Bool, loopCarbEntry: UUID?, manualDose: String?, injectedByPump: Bool = false,
                     forecastContext: ForecastJournal.MealContext, delay: Double, monitor: AlertMonitor,
                     quantities: [(foodID: UUID, quantity: Double, mode: QuantityMode)], draftID: UUID?) {
         // Dans Loop, glucides et bolus viennent d'y être enregistrés : le repas ne doit pas être repris.
         // Dose refusée : pas marqué, `importMeals` la renvoie (sans renvoyer les glucides déjà là).
-        if inLoop && settings.tracksGlucose && LoopMealLog.isLogged(bolus: meal.bolus, manualDose: manualDose) {
+        if inLoop && settings.tracksGlucose && LoopMealLog.isLogged(bolus: meal.bolus, manualDose: manualDose, injectedByPump: injectedByPump) {
             LoopMealLog.insert(meal.id)
         }
         // Une correction du repas dans Journée part ensuite dans Loop (`LoopMealSync`).
@@ -25,7 +25,8 @@ extension Store {
         meals.append(meal)
         // Journal des prévisions : la courbe sur 3 h et le bolus (ou le resucrage) de ce repas.
         recordForecasts(for: meal, context: forecastContext)
-        if settings.tracksGlucose && settings.forecastAlerts && meal.carbs >= 5 {
+        if settings.tracksGlucose && settings.forecastAlerts && meal.carbs >= 5
+            && !(meal.automaticEpisodeID != nil && meal.automaticDeliveredUnits == nil) {
             let minutes = BolusTiming.checkMinutes(carbs: meal.carbs, bolus: meal.bolus, delay: delay, settings: settings, at: meal.date)
             monitor.watch(meal, checkAt: Date.now.addingTimeInterval(minutes * 60))
         }

@@ -316,6 +316,23 @@ struct Meal: Identifiable, Codable, Hashable {
     /// Bolus injecté au stylo alors qu'une pompe est configurée (jamais envoyé à la pompe). Absent : selon le mode.
     var byPen: Bool?
 
+    /// Total confirmé de l'épisode ; nil avec une identité signifie « inconnu ».
+    var automaticEpisodeID: UUID?
+    var automaticDeliveredUnits: Double?
+    var platePhotos: [Data]?
+    var plateEstimate: PlateEstimate?
+    /// R10 : repas saisi en fermée, dose refusée ou annulée : aucune insuline ne part ; la reprise envoie les glucides à Loop avec un bolus de 0 (point 66), sauf pendant la question « second repas ».
+    var loopDoseCancelled: Bool?
+    /// L4-T2 : repas ajouté après coup avec « Ajouter sans dose » : gardé (historique, analyses, Santé, photo), jamais envoyé à Loop. Distinct de `loopDoseCancelled`, dont les glucides partent avec un bolus de 0.
+    var loopWithoutDose: Bool?
+    /// R10 : dose confirmée par la pompe pour un repas saisi hors épisode (affichage seul, le journal de pompe la compte).
+    var enteredRequestUnits: Double?
+    var bolusText: String {
+        if loopDoseCancelled == true { return EnteredMealPolicy.notSentToLoopText }
+        if automaticEpisodeID == nil, let units = enteredRequestUnits { return EnteredMealPolicy.deliveryText(units, digits: 2) }
+        return automaticEpisodeID == nil ? "\(bolus.fr(2)) U" : EnteredMealPolicy.deliveryText(automaticDeliveredUnits, digits: 2)
+    }
+
     var resolvedMoment: MealMoment { moment ?? .suggested(for: date) }
 
     var carbs: Double { items.reduce(0) { $0 + $1.carbs } }
@@ -727,6 +744,19 @@ struct Settings: Codable, Hashable {
     var tracksCholesterol = true
     /// LDL à ne pas dépasser, en g/L (fixé par le médecin selon le risque cardiovasculaire).
     var ldlTarget = 1.16
+    /// Objectifs nutritionnels réglables (défauts : constantes de `NutritionGoals`).
+    /// Lipides en % des calories, ou en grammes si `fatGoalGrams` est renseigné (prioritaire).
+    var fatGoalPercent: Double = NutritionGoals.defaultFatPercent
+    var fatGoalGrams: Double?
+    /// Graisses saturées en % des calories.
+    var satFatPercent: Double = NutritionGoals.defaultSatFatPercent
+    /// Fibres visées par jour, en grammes.
+    var fiberGoal: Double = NutritionGoals.defaultFiberGrams
+    /// Temps dans la cible à atteindre et temps sous la cible à ne pas dépasser, en %.
+    var timeInRangeGoal: Double = NutritionGoals.defaultTimeInRangePercent
+    var timeBelowMax: Double = NutritionGoals.defaultTimeBelowPercent
+    /// Calories imposées ; nil : calcul `energyNeeds`.
+    var calorieGoalOverride: Double?
     /// Santé : Gluciprote y écrit ses repas, ses injections et ses glycémies (« Écrire dans Santé »).
     var writeEnabled = false
     /// Santé : lecture de l'activité (entraînements, pas, énergie active) pour les analyses.
@@ -935,6 +965,13 @@ extension Settings {
         monthlyReview = try value(.monthlyReview, defaults.monthlyReview)
         tracksCholesterol = try value(.tracksCholesterol, defaults.tracksCholesterol)
         ldlTarget = try value(.ldlTarget, defaults.ldlTarget)
+        fatGoalPercent = try value(.fatGoalPercent, defaults.fatGoalPercent)
+        fatGoalGrams = try container.decodeIfPresent(Double.self, forKey: .fatGoalGrams)
+        satFatPercent = try value(.satFatPercent, defaults.satFatPercent)
+        fiberGoal = try value(.fiberGoal, defaults.fiberGoal)
+        timeInRangeGoal = try value(.timeInRangeGoal, defaults.timeInRangeGoal)
+        timeBelowMax = try value(.timeBelowMax, defaults.timeBelowMax)
+        calorieGoalOverride = try container.decodeIfPresent(Double.self, forKey: .calorieGoalOverride)
         writeEnabled = try value(.writeEnabled, defaults.writeEnabled)
         readEnabled = try value(.readEnabled, defaults.readEnabled)
         islandEnabled = try value(.islandEnabled, defaults.islandEnabled)
@@ -951,7 +988,7 @@ extension Settings {
         addRotationIsland()
     }
 
-    /// Mise en place, une seule fois : avec suivi du diabète (l'iPhone de l'utilisateur), l'îlot « Glycémie + rotation »
+    /// Mise en place, une seule fois : avec suivi du diabète (l'iPhone de test), l'îlot « Glycémie + rotation »
     /// passe en tête de « Mes îlots » et devient l'îlot affiché, sans qu'il ait à le choisir. Sans suivi, rien :
     /// l'alternance reste proposée dans « Ajouter un îlot ». Jamais de doublon, même si une version précédente
     /// a réécrit le réglage sans le drapeau.

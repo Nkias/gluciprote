@@ -24,7 +24,7 @@ public struct TempBasalProposal: Codable, Equatable, Sendable {
     /// Verrous réels actifs au moment de la notification (pour savoir si un verrou « apparaît » ensuite).
     /// Facultatif : absent des anciennes entrées du journal (compté comme aucun verrou).
     public var locks: [SafetyLock]?
-    /// Pompe simulée dans Loop (le PDM pilote la vraie pompe) : « Appliquer » note seulement que l'utilisateur l'a fait sur
+    /// Pompe simulée dans Loop (le PDM pilote la vraie pompe) : « Appliquer » note seulement qu'l'utilisateur l'a fait sur
     /// le PDM, rien n'est envoyé. Facultatif : absent des anciennes entrées (vraie pompe).
     public var pumpSimulated: Bool?
 
@@ -361,52 +361,86 @@ public struct ProposalEvent: Codable, Equatable, Sendable {
     }
 }
 
-/// `<App Group>/Library/Application Support/LoopV4/temp-basal-proposals.json`, lisible par l'onglet Fantôme.
-/// Un fichier illisible est mis de côté avant d'être réécrit ; tant qu'il est illisible, aucune proposition
-/// n'est connue, donc « Appliquer » n'envoie rien.
-/// Borné en taille (revue finale, I2) : 30 jours et 2 000 événements au plus (environ 700 Ko), les plus anciens
-/// partent d'abord. Le fichier entier est réécrit à chaque événement, sur la file des propositions.
+/// Journal des propositions de basale en fichiers par jour (`<App Group>/Library/Application Support/LoopV4/
+/// temp-basal-proposals/proposals-AAAA-MM-JJ.jsonl`, v98), lisible par l'onglet Fantôme. Un événement n'écrit qu'une
+/// ligne, après coup, par la file des journaux ; la boucle ne lit que les trois derniers fichiers (gardés en
+/// mémoire). L'ancien fichier unique `temp-basal-proposals.json` est découpé à la première ouverture et gardé en
+/// `.ancien` après une relecture complète égale ; illisible, il est mis de côté avant tout (jamais écrasé) et aucune
+/// proposition n'est connue, donc « Appliquer » n'envoie rien.
+/// Borné (revue finale, I2) : durée et nombre d'événements au plus (`retentionDays`, `maxEvents`), les plus anciens
+/// partent d'abord (fichiers supprimés, une fois par jour).
 public final class ProposalLog: @unchecked Sendable {
-    static let retentionDays = 30.0
-    static let maxEvents = 2_000
+    static let retentionDays = 365.0
+    static let maxEvents = 20_000
+    /// Nombre de fichiers (jours) relus pour la boucle : une proposition en cours date d'heures, pas de jours.
+    static let recentFiles = 3
 
     public static var defaultURL: URL {
         GhostJournal.journalURL.deletingLastPathComponent().appendingPathComponent("temp-basal-proposals.json")
     }
 
+    /// Ancien fichier unique ; les fichiers de jour sont dans le dossier du même nom, sans extension.
     public let fileURL: URL
+    private let journal: DailyJournal<ProposalEvent>
     private let lock = NSLock()
-    private var content: [ProposalEvent] = []
-    private var corruptData: Data?
+    private var recent: [ProposalEvent]?
+    private var prepared = false
     private var saveError: Error?
+    private var lastPurgeDay: String?
+    /// Tests : la migration écrit une ligne en moins, la vérification doit l'attraper.
+    var dropLineInMigrationForTests = false
 
     public init(fileURL: URL = ProposalLog.defaultURL) {
         self.fileURL = fileURL
-        if let data = try? Data(contentsOf: fileURL) {
-            if let events = try? Self.decoder.decode([ProposalEvent].self, from: data) {
-                // Ancien fichier plus long que la limite : seuls les derniers événements sont gardés.
-                content = Array(events.suffix(Self.maxEvents))
-            } else {
-                corruptData = data
-            }
+        journal = DailyJournal(directory: fileURL.deletingPathExtension(), prefix: "proposals",
+                               retentionDays: Self.retentionDays, dateOf: { $0.date })
+    }
+
+    /// Tous les événements gardés (écran Fantôme, rapport du jour), au plus `maxEvents` derniers.
+    public var events: [ProposalEvent] {
+        lock.withLock {
+            guard prepare() else { return [] }
+            return Array(journal.allLines().suffix(Self.maxEvents))
         }
     }
 
-    public var events: [ProposalEvent] { lock.withLock { content } }
-    public var lastSaveError: Error? { lock.withLock { saveError } }
+    /// Événements datés de `since` ou après : seuls les fichiers de ces jours sont lus.
+    public func events(since: Date) -> [ProposalEvent] {
+        lock.withLock {
+            guard prepare() else { return [] }
+            return Array(journal.lines(from: since, to: .distantFuture).suffix(Self.maxEvents))
+        }
+    }
+
+    public var lastSaveError: Error? {
+        lock.withLock {
+            if let saveError { return saveError }
+            return JournalWriter.lastWriteError.map { InsulinLog.WriteFailure(text: $0) }
+        }
+    }
 
     /// Dernière proposition notifiée.
     public var latestProposal: TempBasalProposal? {
-        lock.withLock { content.last(where: { $0.kind == .proposed })?.proposal }
+        lock.withLock {
+            guard prepare() else { return nil }
+            return recentEvents().last(where: { $0.kind == .proposed })?.proposal
+                ?? journal.allLines().last(where: { $0.kind == .proposed })?.proposal
+        }
     }
 
     public func proposal(id: UUID) -> TempBasalProposal? {
-        lock.withLock { content.last(where: { $0.kind == .proposed && $0.proposal.id == id })?.proposal }
+        lock.withLock {
+            guard prepare() else { return nil }
+            let match: (ProposalEvent) -> Bool = { $0.kind == .proposed && $0.proposal.id == id }
+            return recentEvents().last(where: match)?.proposal ?? journal.allLines().last(where: match)?.proposal
+        }
     }
 
     /// Hausse appliquée encore en cours (d'après la durée réellement envoyée), pas encore arrêtée.
     public func runningRaise(now: Date) -> TempBasalProposal? {
         lock.withLock {
+            guard prepare() else { return nil }
+            let content = recentEvents()
             guard let applied = content.last(where: { $0.kind == .applied }),
                   applied.proposal.isRaise,
                   applied.date.addingTimeInterval(applied.proposal.duration) > now,
@@ -416,37 +450,53 @@ public final class ProposalLog: @unchecked Sendable {
         }
     }
 
-    /// Validée, refusée ou expirée : on ne peut plus l'appliquer.
+    /// Validée, refusée ou expirée : on ne peut plus l'appliquer. Une proposition absente des derniers jours est
+    /// cherchée dans tout le journal (jamais « sans réponse » par oubli).
     public func isAnswered(_ id: UUID) -> Bool {
-        lock.withLock { content.contains { $0.proposal.id == id && $0.kind != .proposed } }
+        lock.withLock {
+            guard prepare() else { return false }
+            let content = recentEvents()
+            if content.contains(where: { $0.proposal.id == id && $0.kind != .proposed }) { return true }
+            if content.contains(where: { $0.proposal.id == id }) { return false }
+            return journal.allLines().contains { $0.proposal.id == id && $0.kind != .proposed }
+        }
     }
 
     public func append(_ event: ProposalEvent) {
         lock.withLock {
+            guard prepare() else { return }
+            var content = recentEvents()
             content.append(event)
-            let limit = event.date.addingTimeInterval(-Self.retentionDays * 86_400)
-            content.removeAll { $0.date < limit }
-            if content.count > Self.maxEvents { content.removeFirst(content.count - Self.maxEvents) }
-            save(now: event.date)
+            recent = content
+            journal.append(event, now: event.date)
+            purgeOncePerDay(now: event.date)
         }
     }
 
-    private func save(now: Date) {
-        do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            if let corruptData {
-                // Ne jamais écraser un fichier qu'on n'a pas su lire : on le garde à côté.
-                let aside = fileURL.deletingPathExtension()
-                    .appendingPathExtension("illisible-\(SafeNumbers.int(now.timeIntervalSince1970).map(String.init) ?? UUID().uuidString).json")
-                try corruptData.write(to: aside, options: .withoutOverwriting)
-                self.corruptData = nil
-            }
-            try Self.encoder.encode(content).write(to: fileURL, options: .atomic)
-            saveError = nil
-        } catch {
-            saveError = error
-        }
+    // MARK: - Fichiers (verrou pris)
+
+    private func recentEvents() -> [ProposalEvent] {
+        if let recent { return recent }
+        let loaded = journal.lastFiles(Self.recentFiles)
+        recent = loaded
+        return loaded
+    }
+
+    /// Purge par âge au premier ajout de chaque jour (jamais pour une date incohérente).
+    private func purgeOncePerDay(now: Date) {
+        guard now.timeIntervalSince1970.isFinite, now < Date().addingTimeInterval(366 * 86400) else { return }
+        let day = DailyJournal<ProposalEvent>.dayName(of: now)
+        guard day != lastPurgeDay else { return }
+        lastPurgeDay = day
+        journal.purgeLater(now: now)
+    }
+
+    private func prepare() -> Bool {
+        if prepared { return true }
+        if FileManager.default.fileExists(atPath: fileURL.path), !migrateLegacy() { return false }
+        prepared = true
+        saveError = nil
+        return true
     }
 
     private static let encoder: JSONEncoder = {
@@ -455,6 +505,52 @@ public final class ProposalLog: @unchecked Sendable {
         return encoder
     }()
 
-    /// Dates à l'encodage par défaut (secondes depuis 2001), sans perte de précision.
-    private static let decoder = JSONDecoder()
+    private static func fingerprints(_ events: [ProposalEvent]) -> [String] {
+        events.compactMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }.sorted()
+    }
+
+    private func migrateLegacy() -> Bool {
+        guard let data = try? Data(contentsOf: fileURL) else {
+            saveError = UnreadableFile.Failure(path: fileURL.path)
+            return false
+        }
+        guard let old = try? JSONDecoder().decode([ProposalEvent].self, from: data) else {
+            // Fichier abîmé ou d'une version plus récente : mis de côté, jamais écrasé ; le journal repart vide.
+            if UnreadableFile.setAside(fileURL) { return true }
+            saveError = UnreadableFile.Failure(path: fileURL.path)
+            return false
+        }
+        var written: [Date] = []
+        do {
+            var byDay: [String: (date: Date, list: [ProposalEvent])] = [:]
+            for event in old {
+                byDay[DailyJournal<ProposalEvent>.dayName(of: event.date), default: (event.date, [])].list.append(event)
+            }
+            for (_, day) in byDay {
+                var list = day.list
+                if dropLineInMigrationForTests, !list.isEmpty { list.removeLast() }
+                try journal.writeDay(day.date, lines: list)
+                written.append(day.date)
+            }
+        } catch {
+            saveError = error
+            for date in written { try? FileManager.default.removeItem(at: journal.fileURL(for: date)) }
+            return false
+        }
+        // Relecture complète : mêmes événements, dans le même nombre.
+        guard Self.fingerprints(journal.allLines()) == Self.fingerprints(old) else {
+            saveError = UnreadableFile.Failure(path: fileURL.path + " (conversion non vérifiée, ancien fichier gardé)")
+            for date in written { try? FileManager.default.removeItem(at: journal.fileURL(for: date)) }
+            return false
+        }
+        var target = fileURL.appendingPathExtension("ancien")
+        if FileManager.default.fileExists(atPath: target.path) {
+            target = fileURL.appendingPathExtension("ancien-\(Int(Date().timeIntervalSince1970))")
+        }
+        guard (try? FileManager.default.moveItem(at: fileURL, to: target)) != nil else {
+            saveError = UnreadableFile.Failure(path: fileURL.path)
+            return false
+        }
+        return true
+    }
 }

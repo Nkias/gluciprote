@@ -14,10 +14,14 @@ let package = Package(
         .macOS("14.0")
     ],
     products: [
-        .library(name: "LoopV4Kit", targets: ["LoopV4Kit"])
+        .library(name: "LoopV4Kit", targets: ["LoopV4Kit"]),
+        // Banc d'essai des détecteurs de repas, sur le Mac seulement (outils/meal-detect/meal-detect.sh).
+        .executable(name: "meal-detect-bench", targets: ["MealDetectBench"])
     ],
     targets: [
         .target(name: "LoopV4Kit"),
+        .executableTarget(name: "MealDetectBench", dependencies: ["LoopV4Kit"]),
+        .executableTarget(name: "MealDetectDiag", dependencies: ["LoopV4Kit"]),
         .testTarget(name: "LoopV4KitTests", dependencies: ["LoopV4Kit"], resources: [.copy("Fixtures")])
     ]
 )

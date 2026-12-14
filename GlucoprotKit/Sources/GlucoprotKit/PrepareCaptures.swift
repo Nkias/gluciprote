@@ -71,7 +71,7 @@ enum PrepareCaptures {
             }
             return
         }
-        navigation.tab = screen == "meal" ? .meal : .prepare
+        if screen == "meal" { navigation.tab = .meal } else { navigation.open(.prepare) }
         func food(_ name: String) -> Food? { store.foods.first { $0.name.lowercased().hasPrefix(name) } }
         func entry(_ name: String, _ grams: Double) -> MealTemplate.Entry? {
             food(name).map { MealTemplate.Entry(foodID: $0.id, quantity: grams, mode: .grams) }

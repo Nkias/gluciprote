@@ -40,7 +40,8 @@ enum WatchCalendarFormat {
     /// Avec suivi du diabète : « 14:05 🩸130→ 💉1,2 », « ⚠️ » devant si la mesure a plus de 15 min.
     /// L'insuline active n'apparaît qu'à partir de 0,05 U.
     static func diabetes(glucose: Glucose?, insulinOnBoard: Double?, heartRate: (bpm: Double, at: Date)?,
-                         nextMeal: MealSchedule.MealEvent?, now: Date, calendar: Calendar = .current) -> WatchCalendarText {
+                         nextMeal: MealSchedule.MealEvent?, pendingMoment: MealMoment? = nil, now: Date,
+                         calendar: Calendar = .current) -> WatchCalendarText {
         var parts: [String] = []
         if let glucose {
             parts.append(clock(glucose.measuredAt, calendar: calendar))
@@ -53,24 +54,31 @@ enum WatchCalendarFormat {
         }
         let stale = glucose.map { now.timeIntervalSince($0.measuredAt) > staleAge } ?? true
         let title = (stale ? "⚠️ " : "") + parts.joined(separator: " ")
-        return WatchCalendarText(title: title, location: secondLine(heartRate: heartRate, nextMeal: nextMeal, now: now, calendar: calendar))
+        return WatchCalendarText(title: title, location: secondLine(heartRate: heartRate, nextMeal: nextMeal,
+                                                                    pendingMoment: pendingMoment, now: now, calendar: calendar))
     }
 
     /// Sans suivi du diabète : calories brûlées et mangées du jour, « 🔥1840 🍜1520 » (calcul de l'îlot des calories).
     static func calories(burnedKcal: Int?, eatenKcal: Int?, heartRate: (bpm: Double, at: Date)?,
-                         nextMeal: MealSchedule.MealEvent?, now: Date, calendar: Calendar = .current) -> WatchCalendarText {
+                         nextMeal: MealSchedule.MealEvent?, pendingMoment: MealMoment? = nil, now: Date,
+                         calendar: Calendar = .current) -> WatchCalendarText {
         let burned = burnedKcal.map(String.init) ?? "—"
         let eaten = eatenKcal.map(String.init) ?? "—"
         return WatchCalendarText(title: "🔥\(burned) 🍜\(eaten)",
-                                 location: secondLine(heartRate: heartRate, nextMeal: nextMeal, now: now, calendar: calendar))
+                                 location: secondLine(heartRate: heartRate, nextMeal: nextMeal, pendingMoment: pendingMoment,
+                                                      now: now, calendar: calendar))
     }
 
     /// Ligne du dessous : le pouls de la montre (moins de 20 min), sinon le prochain repas, sinon rien.
     /// Pas d'émoji pour le pouls : l'icône validée est le tracé ECG (SF Symbol), absent d'un texte de calendrier.
+    /// Le repas de la plage en cours, tant qu'il n'est pas saisi (`pendingMoment`), passe avant le repas suivant.
     static func secondLine(heartRate: (bpm: Double, at: Date)?, nextMeal: MealSchedule.MealEvent?,
-                           now: Date, calendar: Calendar = .current) -> String {
+                           pendingMoment: MealMoment? = nil, now: Date, calendar: Calendar = .current) -> String {
         if let heartRate, now.timeIntervalSince(heartRate.at) < heartMaxAge {
             return "Pouls \(Int(heartRate.bpm.rounded()))"
+        }
+        if let pendingMoment {
+            return "\(pendingMoment.emoji) \(pendingMoment.label) : pas de bolus"
         }
         if let nextMeal {
             return "🍽️ \(nextMeal.moment.label) \(clock(nextMeal.time, calendar: calendar))"

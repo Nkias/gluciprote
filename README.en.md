@@ -1,6 +1,6 @@
 # Gluciprote
 
-[![CI](https://github.com/Nkias/gluciprot/actions/workflows/ci.yml/badge.svg)](https://github.com/Nkias/gluciprot/actions/workflows/ci.yml)
+[![CI](https://github.com/Nkias/gluciprote/actions/workflows/ci.yml/badge.svg)](https://github.com/Nkias/gluciprote/actions/workflows/ci.yml)
 
 An iOS app for people with diabetes who want to count carbohydrates and protein without weighing everything
 by hand. You build it yourself. It is based on [Loop](https://loopkit.github.io/loopdocs/) and works with a
@@ -27,9 +27,12 @@ results, at [cheu.myspheremedia.com/gluciprote](https://cheu.myspheremedia.com/g
 
 ## Loop safeguards
 
-- **No automatic boluses**: a global lock (`AutomaticBolus.allowed`) is closed by default. Every bolus dose,
-  including a meal dose, is **proposed** and then **confirmed by the person** (with Face ID). The "Je vais
-  manger" button of a notification opens the app and proposes the dose: it does not send it on its own.
+- **Semi-closed loop (default mode)**: Loop's automatic bolus (`AutomaticBolus.allowed`) stays closed. Every bolus
+  dose, including a meal dose, is **proposed** and then **confirmed by the person**. The "Je vais manger" button of
+  a notification opens the app and proposes the dose: it does not send it on its own.
+- **Closed loop (since 1.2.0, switched on by the person with Face ID)**: Gluciprote sends corrections and meal
+  doses on its own, under locks no setting can bypass (dose caps, recent data, no automatic insulin from midnight
+  to 6 a.m.). Every delivery is notified and logged.
 - Loop can still adjust **basal** (temporary basals, reductions and suspensions). Automatic basal increases are
   forbidden at night, from midnight to 6 am.
 - Changing the loop mode or the algorithm that drives the pump requires Face ID whenever the chosen mode is
@@ -41,7 +44,8 @@ results, at [cheu.myspheremedia.com/gluciprote](https://cheu.myspheremedia.com/g
 - **Count carbohydrates and protein** in a meal: food database (Ciqual table, Open Food Facts), recipes,
   plate photo analyzed by an AI, web search for a dish you cannot find.
 - **Predict glucose** after a meal and understand what happened (meal coach).
-- **A semi-closed loop with Loop**: Gluciprote prepares, Loop and the person confirm.
+- **A loop with Loop**: semi-closed (Gluciprote prepares, the person confirms) or, since 1.2.0, closed
+  (Gluciprote delivers on its own, under locks).
 - **A Libre sensor** (through LibreLinkUp) and **a Medtrum pump** (thanks to
   [MedtrumKit](https://github.com/jbr7rr/MedtrumKit)).
 - **Reports for your medical team**: charts, PDF, text written by an AI.
@@ -73,7 +77,7 @@ developer account (99 USD per year) extends this to one year.
 
 1. Get the code with its submodules:
    ```
-   git clone --recurse-submodules https://github.com/Nkias/gluciprot.git
+   git clone --recurse-submodules https://github.com/Nkias/gluciprote.git
    cd gluciprot
    ```
 2. Apply Gluciprote's changes to Loop (once):

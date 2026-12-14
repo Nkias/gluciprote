@@ -87,7 +87,7 @@ enum PresentationPeriod: String, CaseIterable, Identifiable {
     }
 
     /// Les recoupements demandent au moins 8 jours « avec » et 8 jours « sans » : ils sont calculés sur
-    /// 30 jours au minimum, même quand on ne regarde qu'une semaine (décision de l'utilisateur du 21/11/2026).
+    /// 30 jours au minimum, même quand on ne regarde qu'une semaine (décision de conception).
     var linksDays: Int { self == .quarter ? 90 : 30 }
 
     var linksLabel: String {
@@ -442,8 +442,8 @@ enum PresentationBuilder {
         ]
         var sentences = [compare("Glucides : \(g(a.carbs)) par jour en moyenne", a.carbs, b?.carbs, b.map { g($0.carbs) })]
         sentences.append("Protéines : \(g(a.protein)) par jour en moyenne, objectif réglé \(g(settings.proteinGoal)).")
-        if let needs = settings.energyNeeds {
-            sentences.append("Calories : \(kcal(a.kcal)) par jour en moyenne, objectif réglé \(kcal(needs.goal)).")
+        if let goal = NutritionGoals.calorieGoal(settings, now: .now) {
+            sentences.append("Calories : \(kcal(a.kcal)) par jour en moyenne, objectif réglé \(kcal(goal)).")
         } else {
             sentences.append("Calories : \(kcal(a.kcal)) par jour en moyenne.")
         }

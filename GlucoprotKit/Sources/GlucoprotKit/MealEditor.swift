@@ -18,6 +18,11 @@ struct MealEditor: View {
     @State private var reuseMissing: [String] = []
     @State private var showingPicker = false
     @State private var confirmingDelete = false
+    /// L4-T2 : « Ajouter sans dose », jamais présélectionné ; message de l'envoi à Loop, affiché avant de fermer.
+    @State private var withoutDose = false
+    @State private var lateNotice: String?
+    @State private var closeAfterNotice = true
+    @State private var saving = false
     @FocusState private var keyboardFocused: Bool
     /// Glucides au moment de l'ouverture, pour signaler un écart avec ce que Loop a reçu.
     private let originalCarbs: Double
@@ -88,6 +93,13 @@ struct MealEditor: View {
                     }
                 }
 
+                if isNew {
+                    Section {
+                        Toggle("Ajouter sans dose", isOn: $withoutDose)
+                    } footer: {
+                        Text("Le repas reste dans le journal, les analyses et Santé, mais aucun glucide n'est envoyé à Loop et aucune dose n'est calculée. Sans ce choix, les glucides sont envoyés à Loop (sans insuline) ; ils remplacent ceux que l'application avait estimés pour le même repas, jamais ceux que tu as saisis.")
+                    }
+                }
                 if settings.tracksGlucose {
                 Section {
                     HStack {
@@ -103,16 +115,20 @@ struct MealEditor: View {
                     HStack {
                         Text("Bolus injecté")
                         Spacer()
-                        TextField("0", value: $draft.bolus, format: .number)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 80)
-                            .focused($keyboardFocused)
-                        Text("U").foregroundStyle(.secondary)
+                        if draft.automaticEpisodeID != nil {
+                            Text(draft.bolusText).foregroundStyle(.secondary)
+                        } else {
+                            TextField("0", value: $draft.bolus, format: .number)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 80)
+                                .focused($keyboardFocused)
+                            Text("U").foregroundStyle(.secondary)
+                        }
                     }
                 } footer: {
                     if isNew {
-                        Text("Les glucides ne sont pas envoyés à Loop et aucun bolus n'est fait : le repas est seulement ajouté au journal. S'il date de moins de 6 h, ajoute aussi ses glucides dans Loop.")
+                        Text("Aucun bolus n'est fait ici : le repas est ajouté au journal et ses glucides partent dans Loop (sans insuline), sauf avec « Ajouter sans dose ».")
                     } else if let notice = LoopMealSync.editNotice(follow, mealCarbs: draft.carbs) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(notice)
@@ -170,7 +186,7 @@ struct MealEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Enregistrer", action: save)
                         .bold()
-                        .disabled(draft.items.isEmpty && draft.bolus <= 0)
+                        .disabled((draft.items.isEmpty && draft.bolus <= 0) || saving)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -181,6 +197,14 @@ struct MealEditor: View {
                 FoodPicker { food, quantity, mode in
                     draft.items.append(food.item(quantity: quantity, mode: mode))
                 }
+            }
+            .alert("Repas", isPresented: Binding(
+                get: { lateNotice != nil },
+                set: { if !$0 { lateNotice = nil; if closeAfterNotice { dismiss() } } }
+            )) {
+                Button("OK") {}
+            } message: {
+                Text(lateNotice ?? "")
             }
             .alert("Aliments introuvables", isPresented: Binding(
                 get: { !reuseMissing.isEmpty },
@@ -257,13 +281,58 @@ struct MealEditor: View {
 
     private func save() {
         if isNew {
-            store.meals.append(draft)
-            store.meals.sort { $0.date < $1.date }
+            // Glucides nuls (repas sans glucides) : rien à envoyer à Loop, enregistrement comme avant.
+            if draft.carbs.isFinite, draft.carbs <= 0 {
+                draft.loopWithoutDose = withoutDose ? true : nil
+                store.meals.append(draft)
+                store.meals.sort { $0.date < $1.date }
+                dismiss()
+                return
+            }
+            saving = true
+            Task { await saveLateMeal() }
+            return
         } else if let index = store.meals.firstIndex(where: { $0.id == draft.id }) {
             store.meals[index] = draft
             store.meals.sort { $0.date < $1.date }
         }
         dismiss()
+    }
+
+    /// L4-T2 : applique `LateMealPolicy` (références de la fenêtre de 3 h), enregistre puis prévient avec le message de la politique.
+    private func saveLateMeal() async {
+        // Toutes les estimations de l'app de la fenêtre sont chargées (épisode en cours et liste protégée), pas seulement la remplaçable.
+        let since = draft.date.addingTimeInterval(-LateMealPolicy.sameMealWindow - 3600)
+        let readEntries: [LoopCarbEntry]? = if let loop { await loop.appEstimatedCarbEntries(since: since) } else { [] }
+        let appEntries = readEntries ?? []
+        let appIDs = Set(appEntries.map(\.id))
+        let refs = LateMealDelivery.references(meals: store.meals, excluding: draft.id, links: LoopMealLog.links.byMeal,
+                                               estimatedCarbEntryIDs: appIDs, loopEntries: appEntries)
+        let decision = readEntries == nil ? LateMealDelivery.unreadableDecision(carbs: draft.carbs)
+            : LateMealPolicy.decide(mealDate: draft.date, carbs: draft.carbs, request: withoutDose ? .withoutDose : .standard, references: refs)
+        let replaceIDs = LateMealDelivery.estimatesToReplace(mealDate: draft.date, estimatedIDs: appIDs,
+                                                             links: LoopMealLog.links.byMeal, loopEntries: appEntries)
+        var meal = draft
+        let foodType = meal.moment?.emoji ?? "🍽"
+        let mealDate = meal.date
+        let outcome = await LateMealDelivery.apply(decision, meal: &meal) { (carbs: Double) async -> LateMealDelivery.Replacement in
+            guard let loop else { return .removalFailed }
+            let episodeID = loop.replaceableEstimatedCarbID
+            let inPlace = episodeID.map(replaceIDs.contains) ?? false
+            return await LateMealDelivery.removeThenWrite(
+                ids: LateMealDelivery.idsToRemove(replaceIDs, episodeEstimateID: episodeID), remove: { await loop.removeAppEstimate($0) },
+                write: {
+                    inPlace ? await loop.replaceEstimatedMealCarbs(carbs, date: mealDate, foodType: foodType)
+                            : await loop.writeReplacementCarbs(carbs, date: mealDate, foodType: foodType)
+                })
+        }
+        saving = false
+        closeAfterNotice = outcome.accepted
+        if outcome.accepted {
+            store.meals.append(meal)
+            store.meals.sort { $0.date < $1.date }
+        }
+        lateNotice = outcome.message
     }
 }
 

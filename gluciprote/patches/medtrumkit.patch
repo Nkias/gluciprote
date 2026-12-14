@@ -1,3 +1,2795 @@
+diff --git a/Common/OSLog.swift b/Common/OSLog.swift
+index 211a9ff0883a7b29f0ae7817aaf12290e2c3ae25..455c6108aea2ac1874e4be3dffdfc6170c7fdd83 100644
+--- a/Common/OSLog.swift
++++ b/Common/OSLog.swift
+@@ -20,33 +20,40 @@ class MedtrumLogger {
+     }
+ 
+     public func debug(_ msg: String, file: String = #file, _ function: String = #function, _ line: Int = #line) {
+-        let message = "\(file.file) - \(function)#\(line): \(msg)"
++        let message = "\(file.file) - \(Self.label(function))#\(line): \(msg)"
+         logger.debug("\(message, privacy: .public)")
+         writeToFile(message, .debug)
+         writeToPumpManager(message, .debug)
+     }
+ 
+     public func info(_ msg: String, file: String = #file, _ function: String = #function, _ line: Int = #line) {
+-        let message = "\(file.file) - \(function)#\(line): \(msg)"
++        let message = "\(file.file) - \(Self.label(function))#\(line): \(msg)"
+         logger.info("\(message, privacy: .public)")
+         writeToFile(message, .info)
+         writeToPumpManager(message, .info)
+     }
+ 
+     public func warning(_ msg: String, file: String = #file, _ function: String = #function, _ line: Int = #line) {
+-        let message = "\(file.file) - \(function)#\(line): \(msg)"
++        let message = "\(file.file) - \(Self.label(function))#\(line): \(msg)"
+         logger.warning("\(message, privacy: .public)")
+         writeToFile(message, .notice)
+         writeToPumpManager(message, .notice)
+     }
+ 
+     public func error(_ msg: String, file: String = #file, _ function: String = #function, _ line: Int = #line) {
+-        let message = "\(file.file) - \(function)#\(line): \(msg)"
++        let message = "\(file.file) - \(Self.label(function))#\(line): \(msg)"
+         logger.error("\(message, privacy: .public)")
+         writeToFile(message, .error)
+         writeToPumpManager(message, .error)
+     }
+ 
++    /// Nom de fonction pour le journal. Le libellé Swift d'un délégué Bluetooth contient « error: »
++    /// (`didUpdateValueFor:error:`) : chaque ligne passait pour une erreur dans un décompte par mot.
++    /// Le libellé « err: » garde l'information et laisse « error » aux vraies erreurs.
++    static func label(_ function: String) -> String {
++        function.replacingOccurrences(of: "error:", with: "err:")
++    }
++
+     func getDebugLogs() -> [URL] {
+         writer.debugLogs()
+     }
+diff --git a/MedtrumKit/Packets/BasePacket.swift b/MedtrumKit/Packets/BasePacket.swift
+index 10eb74276e752deaec7a06965e75e3833d302319..737089d468ea0ed06a90cd5885b42bfa739d31b2 100644
+--- a/MedtrumKit/Packets/BasePacket.swift
++++ b/MedtrumKit/Packets/BasePacket.swift
+@@ -107,6 +107,16 @@ extension MedtrumBasePacketProtocol {
+         }
+     }
+ 
++    /// Remet le paquet à zéro pour recevoir le message suivant (réponse « en attente » 16384 de la pompe).
++    /// Le type de commande et la taille minimale attendue ne changent pas.
++    mutating func resetForNextMessage() {
++        dataSize = 0
++        totalData = Data()
++        sequenceNumber = 0
++        responseCode = 0
++        failed = false
++    }
++
+     var isComplete: Bool {
+         totalData.count == dataSize
+     }
+diff --git a/MedtrumKit/Packets/Enums/BasalEndReason.swift b/MedtrumKit/Packets/Enums/BasalEndReason.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..651aa00225ea1d636363c7e137d5d1180075dd42
+--- /dev/null
++++ b/MedtrumKit/Packets/Enums/BasalEndReason.swift
+@@ -0,0 +1,34 @@
++/// Raison de fin d'un segment de basale, dans l'ordre d'AndroidAPS (`BasalEndReason.kt`).
++enum BasalEndReason: UInt8, Codable {
++    case SUCCESS = 0
++    case SUSPEND_LOW_GLUCOSE
++    case SUSPEND_PREDICT_LOW_GLUCOSE
++    case SUSPEND_AUTO
++    case SUSPEND_MORE_THAN_MAX_PER_HOUR
++    case SUSPEND_MORE_THAN_MAX_PER_DAY
++    case SUSPEND_MANUAL
++    case STOP_OCCLUSION
++    case STOP_EXPIRED
++    case STOP_EMPTY
++    case STOP_PATCH_FAULT
++    case STOP_PATCH_FAULT2
++    case STOP_BASE_FAULT
++    case STOP_PATCH_BATTERY_EMPTY
++    case STOP_MAG_SENSOR_NO_CALIBRATION
++    case STOP
++    case STOP_LOW_BATTERY
++    case STOP_AUTO_EXIT
++    case STOP_CANCEL
++    case STOP_LOW_SUPER_CAPACITOR
++    case STOP_DISCARD
++    case PAUSE_INTERRUPT
++    case AUTO_MODE_EXIT
++    case AUTO_MODE_EXIT_MIN_DELIVERY_TOO_LONG
++    case AUTO_MODE_EXIT_NO_GLUCOSE_3_HOUR
++    case AUTO_MODE_EXIT_MAX_DELIVERY_TOO_LONG
++
++    /// Arrêt ou suspension décidés par la pompe (de `SUSPEND_LOW_GLUCOSE` à `STOP_DISCARD`).
++    var isPumpStop: Bool {
++        (1 ... 20).contains(rawValue)
++    }
++}
+diff --git a/MedtrumKit/Packets/GetRecordPacket.swift b/MedtrumKit/Packets/GetRecordPacket.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a2e4b4bb9cd59e56e8c8263c45bd56cc858cf3d
+--- /dev/null
++++ b/MedtrumKit/Packets/GetRecordPacket.swift
+@@ -0,0 +1,215 @@
++import Foundation
++
++/// Bolus lu dans l'historique de la pompe (quantités en unités).
++struct MedtrumBolusRecord: Codable, Equatable {
++    let start: Date
++    let bolusType: Int
++    let wizard: Bool
++    let cause: Int
++    let programmed: Double
++    let delivered: Double
++    let extendedProgrammed: Double
++    let extendedMinutes: Double
++    let extendedDelivered: Double
++}
++
++/// Segment de basale terminé.
++struct MedtrumBasalRecord: Codable, Equatable {
++    let start: Date
++    let end: Date
++    let type: Int
++    let endReason: Int
++    let rate: Double
++    let delivered: Double
++    let percent: Int
++
++    var endedByPumpStop: Bool {
++        BasalEndReason(rawValue: UInt8(truncatingIfNeeded: endReason))?.isPumpStop ?? false
++    }
++}
++
++/// Total du jour rapporté par la pompe.
++struct MedtrumDailyTotalRecord: Codable, Equatable {
++    let date: Date
++    let timeZoneOffset: Int
++    let minutes: Int
++    let total: Double
++    let basal: Double
++}
++
++struct GetRecordPacketResponse: Codable, Equatable {
++    let validHeader: Bool
++    let type: UInt8
++    let serial: UInt32
++    let patchId: UInt16
++    let sequence: UInt16
++    /// Message reconstitué tel que reçu (en-tête de 6 octets compris, sans CRC).
++    let raw: Data
++    let bolus: MedtrumBolusRecord?
++    let basal: MedtrumBasalRecord?
++    let dailyTotal: MedtrumDailyTotalRecord?
++}
++
++/// Lecture d'un enregistrement de l'historique (opcode 99). Ne modifie rien sur la pompe.
++class GetRecordPacket: MedtrumBasePacket, MedtrumBasePacketProtocol {
++    typealias T = GetRecordPacketResponse
++
++    let commandType: UInt8 = CommandType.GET_RECORD
++    let mimimumDataSize: Int = 18
++
++    private let recordIndex: UInt16
++    private let patchId: UInt16
++
++    private static let validHeaderByte: UInt8 = 170
++    private static let dataStart = 18
++
++    init(recordIndex: UInt16, patchId: UInt16) {
++        self.recordIndex = recordIndex
++        self.patchId = patchId
++        super.init()
++    }
++
++    func getRequestBytes() -> Data {
++        Data([
++            UInt8(recordIndex & 0xFF), UInt8(recordIndex >> 8),
++            UInt8(patchId & 0xFF), UInt8(patchId >> 8)
++        ])
++    }
++
++    func parseResponse() -> GetRecordPacketResponse {
++        let data = totalData
++
++        // Jamais de lecture hors limites : une trame trop courte donne un enregistrement « non décodé ».
++        guard data.count >= mimimumDataSize else {
++            return GetRecordPacketResponse(
++                validHeader: false, type: 0, serial: 0, patchId: 0, sequence: 0, raw: data,
++                bolus: nil, basal: nil, dailyTotal: nil
++            )
++        }
++
++        let validHeader = data[6] == Self.validHeaderByte
++        let type = data[8]
++
++        var bolus: MedtrumBolusRecord?
++        var basal: MedtrumBasalRecord?
++        var dailyTotal: MedtrumDailyTotalRecord?
++
++        if validHeader {
++            switch type {
++            case 1, 65:
++                bolus = Self.decodeBolus(data)
++            case 2, 66:
++                basal = Self.decodeBasal(data)
++            case 9:
++                dailyTotal = Self.decodeDailyTotal(data)
++            default:
++                break // alarme, auto, heure : gardés bruts
++            }
++        }
++
++        return GetRecordPacketResponse(
++            validHeader: validHeader,
++            type: type,
++            serial: UInt32(truncatingIfNeeded: Self.uint(data, 10, 4) ?? 0),
++            patchId: UInt16(truncatingIfNeeded: Self.uint(data, 14, 2) ?? 0),
++            sequence: UInt16(truncatingIfNeeded: Self.uint(data, 16, 2) ?? 0),
++            raw: data,
++            bolus: bolus,
++            basal: basal,
++            dailyTotal: dailyTotal
++        )
++    }
++
++    // MARK: lecture sûre
++
++    /// Entier petit-boutiste, nil si la trame est trop courte.
++    private static func uint(_ data: Data, _ offset: Int, _ length: Int) -> UInt64? {
++        guard offset >= 0, offset + length <= data.count else {
++            return nil
++        }
++
++        return data.subdata(in: offset ..< offset + length).toUInt64()
++    }
++
++    private static func float32(_ data: Data, _ offset: Int) -> Double? {
++        guard let bits = uint(data, offset, 4) else {
++            return nil
++        }
++
++        return Double(Float(bitPattern: UInt32(truncatingIfNeeded: bits)))
++    }
++
++    private static func decodeBolus(_ data: Data) -> MedtrumBolusRecord? {
++        let s = dataStart
++        guard data.count >= s + 18,
++              let typeAndWizard = uint(data, s, 1),
++              let cause = uint(data, s + 1, 1),
++              let start = uint(data, s + 4, 4),
++              let programmed = uint(data, s + 8, 2),
++              let delivered = uint(data, s + 10, 2),
++              let extendedProgrammed = uint(data, s + 12, 2),
++              let extendedMinutes = uint(data, s + 14, 2),
++              let extendedDelivered = uint(data, s + 16, 2)
++        else {
++            return nil
++        }
++
++        return MedtrumBolusRecord(
++            start: Date.fromMedtrumSeconds(start),
++            bolusType: Int(typeAndWizard & 0x0F),
++            wizard: (typeAndWizard & 0xF0) != 0,
++            cause: Int(cause),
++            programmed: Double(programmed) / 20,
++            delivered: Double(delivered) / 20,
++            extendedProgrammed: Double(extendedProgrammed) / 20,
++            extendedMinutes: Double(extendedMinutes),
++            extendedDelivered: Double(extendedDelivered) / 20
++        )
++    }
++
++    private static func decodeBasal(_ data: Data) -> MedtrumBasalRecord? {
++        let s = dataStart
++        guard data.count >= s + 16,
++              let start = uint(data, s, 4),
++              let end = uint(data, s + 4, 4),
++              let type = uint(data, s + 8, 1),
++              let endReason = uint(data, s + 9, 1),
++              let rate = uint(data, s + 10, 2),
++              let delivered = uint(data, s + 12, 2),
++              let percent = uint(data, s + 14, 2)
++        else {
++            return nil
++        }
++
++        return MedtrumBasalRecord(
++            start: Date.fromMedtrumSeconds(start),
++            end: Date.fromMedtrumSeconds(end),
++            type: Int(type),
++            endReason: Int(endReason),
++            rate: Double(rate) / 20,
++            delivered: Double(delivered) / 20,
++            percent: Int(percent)
++        )
++    }
++
++    private static func decodeDailyTotal(_ data: Data) -> MedtrumDailyTotalRecord? {
++        let s = dataStart
++        guard data.count >= s + 20,
++              let date = uint(data, s, 4),
++              let offset = uint(data, s + 4, 2),
++              let minutes = uint(data, s + 6, 2),
++              let total = float32(data, s + 12),
++              let basal = float32(data, s + 16)
++        else {
++            return nil
++        }
++
++        return MedtrumDailyTotalRecord(
++            date: Date.fromMedtrumSeconds(date),
++            timeZoneOffset: Int(offset),
++            minutes: Int(minutes),
++            total: total,
++            basal: basal
++        )
++    }
++}
+diff --git a/MedtrumKit/PumpManager/BluetoothManager.swift b/MedtrumKit/PumpManager/BluetoothManager.swift
+index 41e431238db7b224de244e5af781951df42b4151..a382e24ee4d65e39113e4c030b652f3c37012156 100644
+--- a/MedtrumKit/PumpManager/BluetoothManager.swift
++++ b/MedtrumKit/PumpManager/BluetoothManager.swift
+@@ -361,14 +361,15 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
+         }
+     }
+ 
+-    func write(_ packet: any MedtrumBasePacketProtocol) -> MedtrumWriteResult<Any> {
++    func write(_ packet: any MedtrumBasePacketProtocol, timeout: TimeInterval = 30,
++               silence: TimeInterval? = nil) -> MedtrumWriteResult<Any> {
+         // Only the lookup is serialised. writePacket blocks for up to 30s waiting for a response
+         // that is delivered on managerQueue, so it must not be holding the queue while it waits.
+         guard let peripheralManager = managerQueue.sync(execute: { self.peripheralManager }) else {
+             return .failure(error: .noManager)
+         }
+ 
+-        return peripheralManager.writePacket(packet)
++        return peripheralManager.writePacket(packet, timeout: timeout, silence: silence)
+     }
+ 
+     func disconnect(force: Bool = false) {
+diff --git a/MedtrumKit/PumpManager/DeactivationFlow.swift b/MedtrumKit/PumpManager/DeactivationFlow.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..036605a04989ed13801648f39ebb40e9cf35c464
+--- /dev/null
++++ b/MedtrumKit/PumpManager/DeactivationFlow.swift
+@@ -0,0 +1,71 @@
++import Foundation
++
++/// Ce dont l'arrêt du patch a besoin du pilote (permet de tester l'ordre des étapes sans pompe).
++protocol DeactivationPump: AnyObject {
++    func readHistoryBeforeDeactivation(completion: @escaping (Bool) -> Void)
++    func deactivatePatch(_ completion: @escaping (MedtrumDeactivatePatchResult) -> Void)
++    func forceDeactivatePatch()
++}
++
++extension MedtrumPumpManager: DeactivationPump {}
++
++/// Ordre de l'arrêt du patch (spec 1.11) : lecture de l'historique, avertissement s'il n'est pas gardé,
++/// puis arrêt. Face ID est demandé avant, par l'écran. Rien n'est arrêté tant que la lecture n'a pas réussi
++/// ou que l'utilisateur n'a pas choisi « Continuer quand même ».
++final class DeactivationFlow {
++    enum Outcome {
++        /// Historique gardé, patch arrêté.
++        case deactivated
++        /// L'historique n'a pas pu être gardé : rien n'est arrêté, l'écran avertit.
++        case historyWarning
++        /// L'arrêt lui-même a échoué (message du pilote).
++        case failed(MedtrumDeactivatePatchResult)
++    }
++
++    private let pump: DeactivationPump
++    private let forced: Bool
++
++    /// `forced` : arrêt forcé (patch muet), l'avertissement vient d'abord.
++    init(pump: DeactivationPump, forced: Bool = false) {
++        self.pump = pump
++        self.forced = forced
++    }
++
++    /// Lecture puis arrêt. Appelé une première fois, puis pour « Réessayer ».
++    func start(completion: @escaping (Outcome) -> Void) {
++        pump.readHistoryBeforeDeactivation { [self] complete in
++            guard complete else {
++                completion(.historyWarning)
++                return
++            }
++
++            stop(completion: completion)
++        }
++    }
++
++    /// Arrêt forcé : avertissement d'abord, puisque rien ne peut être lu d'un patch muet.
++    func startForced(completion: @escaping (Outcome) -> Void) {
++        completion(.historyWarning)
++    }
++
++    /// « Continuer quand même » : l'historique est perdu, on arrête.
++    func continueWithoutHistory(completion: @escaping (Outcome) -> Void) {
++        stop(completion: completion)
++    }
++
++    private func stop(completion: @escaping (Outcome) -> Void) {
++        if forced {
++            pump.forceDeactivatePatch()
++            completion(.deactivated)
++            return
++        }
++
++        pump.deactivatePatch { result in
++            if case .failure = result {
++                completion(.failed(result))
++            } else {
++                completion(.deactivated)
++            }
++        }
++    }
++}
+diff --git a/MedtrumKit/PumpManager/HistorySyncer.swift b/MedtrumKit/PumpManager/HistorySyncer.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..00b6707b34d6b41c89dc82cbc53ed08836424669
+--- /dev/null
++++ b/MedtrumKit/PumpManager/HistorySyncer.swift
+@@ -0,0 +1,256 @@
++import Foundation
++
++/// Compteurs d'une lecture d'historique pour un patch.
++struct HistoryCounters: Equatable {
++    var patchId: UInt16
++    var current: Int
++    var synced: Int
++    var failures: Int
++}
++
++/// Avancement de la lecture de l'historique du patch (affichage seulement).
++struct HistoryProgress: Equatable {
++    var synced: Int
++    var current: Int
++
++    /// Enregistrements du patch pas encore lus (jamais négatif).
++    var unread: Int { max(0, current - synced) }
++
++    /// « 82 / 394 lus » ; « — » tant que le nombre d'enregistrements du patch est inconnu.
++    var text: String {
++        current > 0 ? "\(min(synced, current)) / \(current) lus" : "—"
++    }
++
++    /// « 312 enregistrements non lus » ; nil si tout est lu ou inconnu.
++    var unreadText: String? {
++        guard unread > 0 else { return nil }
++        return unread == 1 ? "1 enregistrement non lu" : "\(unread) enregistrements non lus"
++    }
++}
++
++enum HistorySyncOutcome: Equatable {
++    /// Rien de nouveau à lire.
++    case upToDate
++    /// Enregistrements lus et gardés (arrêt à la limite ou lecture complète).
++    case read(Int)
++    /// Abandon : un ordre attendait (ou la lecture n'avait plus lieu d'être). Valeur = enregistrements gardés.
++    case yielded(Int)
++    /// Erreur, délai dépassé, enregistrement illisible deux fois de suite, ou fichier indisponible.
++    case failed(Int)
++}
++
++/// Lecture de l'historique, un enregistrement à la fois. Sans Bluetooth ni fichier : tout passe par les
++/// trois fonctions reçues, ce qui la rend testable. Elle n'envoie jamais d'insuline.
++final class HistorySyncer {
++    /// Délai maximal accordé à la lecture d'un enregistrement : un ordre qui arrive attend donc au plus ce temps.
++    /// 08/12/2026 : 5 s au total auparavant ; la pompe répond en 4 fragments espacés d'environ 1 s et le dernier
++    /// arrivait souvent à 5 s pile (nombreux échecs, lecture d'un patch bloquée sur un enregistrement).
++    static let readTimeout: TimeInterval = 20
++    /// Silence toléré entre deux fragments : l'attente repart à chaque fragment reçu (`ResponseWait`).
++    static let readSilence: TimeInterval = 8
++    static let defaultLimit = 60
++
++    private let read: (UInt16, UInt16) -> MedtrumWriteResult<Any>
++    private let store: (GetRecordPacketResponse) throws -> Void
++    private let mayContinue: () -> Bool
++
++    /// - read : (index d'enregistrement, patchId) -> réponse de la pompe
++    /// - store : garde la ligne (fichier). Doit réussir avant que le compteur n'avance.
++    /// - mayContinue : faux dès qu'un ordre attend, qu'un bolus court ou que Loop ne pilote plus.
++    init(
++        read: @escaping (UInt16, UInt16) -> MedtrumWriteResult<Any>,
++        store: @escaping (GetRecordPacketResponse) throws -> Void,
++        mayContinue: @escaping () -> Bool
++    ) {
++        self.read = read
++        self.store = store
++        self.mayContinue = mayContinue
++    }
++
++    /// `limit` nil : jusqu'au bout (avant l'arrêt du patch).
++    func run(_ counters: inout HistoryCounters, limit: Int?) -> HistorySyncOutcome {
++        guard counters.synced < counters.current else {
++            counters.failures = 0
++            return .upToDate
++        }
++
++        var count = 0
++        var skippedUndecodable = false
++
++        while counters.synced < counters.current {
++            if let limit, count >= limit {
++                return .read(count)
++            }
++
++            // Toujours avant la lecture : un ordre qui attend passe avant.
++            guard mayContinue() else {
++                return .yielded(count)
++            }
++
++            let next = counters.synced + 1
++            guard next <= Int(UInt16.max) else {
++                counters.failures += 1
++                return .failed(count)
++            }
++
++            guard case let .success(data) = read(UInt16(next), counters.patchId),
++                  let response = data as? GetRecordPacketResponse,
++                  // Jamais de mélange entre patchs, ni de retour en arrière (boucle sans fin).
++                  response.patchId == counters.patchId,
++                  Int(response.sequence) > counters.synced
++            else {
++                counters.failures += 1
++                return .failed(count)
++            }
++
++            let decodable = Self.isDecodable(response)
++            if !decodable {
++                guard !skippedUndecodable else {
++                    // Deuxième illisible de suite : on abandonne, on reprendra plus tard.
++                    counters.failures += 1
++                    return .failed(count)
++                }
++                skippedUndecodable = true
++            } else {
++                skippedUndecodable = false
++            }
++
++            // Garder d'abord, avancer ensuite : rien n'est marqué lu sans être gardé.
++            do {
++                try store(response)
++            } catch {
++                counters.failures += 1
++                return .failed(count)
++            }
++
++            counters.synced = Int(response.sequence)
++            counters.current = max(counters.current, counters.synced)
++            counters.failures = 0
++            count += 1
++        }
++
++        return .read(count)
++    }
++
++    /// En-tête valide, et le contenu attendu présent pour les types que l'on décode. Les autres types
++    /// (alarme, auto, heure) sont gardés bruts : ce n'est pas une erreur.
++    static func isDecodable(_ response: GetRecordPacketResponse) -> Bool {
++        guard response.validHeader else {
++            return false
++        }
++
++        switch response.type {
++        case 1, 65:
++            return response.bolus != nil
++        case 2, 66:
++            return response.basal != nil
++        case 9:
++            return response.dailyTotal != nil
++        default:
++            return true
++        }
++    }
++}
++
++/// Décisions pures : quand lire.
++enum HistorySchedule {
++    static let delayAfterSend: TimeInterval = 180
++    static let maximumAge: TimeInterval = 3600
++    static let retryDelay: TimeInterval = 300
++
++    /// Lecture avant l'arrêt du patch : au plus 300 enregistrements et 3 min en tout (60 s avant le 08/12/2026).
++    /// Au-delà, l'avertissement.
++    static let deactivationLimit = 300
++    static let deactivationBudget: TimeInterval = 180
++    /// Marge pour qu'une lecture en cours (`HistorySyncer.readTimeout` au plus) finisse avant le budget.
++    static let deactivationReadMargin: TimeInterval = HistorySyncer.readTimeout + 1
++
++    /// Après un échec, on ne relit qu'à l'échéance (5 min), même si la dernière lecture réussie est ancienne.
++    static func isDue(dueAt: Date?, lastReadAt: Date?, now: Date, failures: Int = 0) -> Bool {
++        if let dueAt, dueAt <= now {
++            return true
++        }
++
++        guard failures == 0 else {
++            return false
++        }
++
++        guard let lastReadAt else {
++            return true
++        }
++
++        return now.timeIntervalSince(lastReadAt) > maximumAge
++    }
++
++    /// Prochain rendez-vous : `now + delay`, sauf si un rendez-vous déjà plus proche existe (jamais repoussé).
++    static func nextDueAt(existing: Date?, now: Date, delay: TimeInterval = delayAfterSend) -> Date {
++        let due = now.addingTimeInterval(delay)
++        if let existing, existing < due {
++            return existing
++        }
++
++        return due
++    }
++
++    /// Toutes les conditions de la spec 1.5 : Loop pilote, patch actif ou suspendu, aucun bolus, aucun ordre en
++    /// attente, fichier disponible, lien déjà établi (on n'ouvre jamais de connexion pour lire).
++    static func mayRead(
++        piloted: Bool,
++        patchRunning: Bool,
++        noBolus: Bool,
++        noPendingCommand: Bool,
++        fileAvailable: Bool,
++        connected: Bool,
++        switchedOff: Bool = false
++    ) -> Bool {
++        !switchedOff && piloted && patchRunning && noBolus && noPendingCommand && fileAvailable && connected
++    }
++}
++
++extension HistorySchedule {
++    /// Interrupteur : clé `loopv4.pumpHistoryOff` des réglages du groupe partagé.
++    static let switchKey = "loopv4.pumpHistoryOff"
++
++    /// Avant l'arrêt du patch : rien à lire si l'interrupteur est coupé ou si Loop ne pilote pas.
++    static func skipsDeactivationRead(switchedOff: Bool, piloted: Bool) -> Bool {
++        switchedOff || !piloted
++    }
++
++    /// Raison affichée quand rien n'est lu (nil si la lecture est permise). L'interrupteur passe en premier.
++    static func skipReason(switchedOff: Bool, piloted: Bool) -> String? {
++        if switchedOff { return "Historique non lu : lecture de l'historique désactivée" }
++        if !piloted { return "Historique non lu : patch non piloté par Loop" }
++        return nil
++    }
++}
++
++/// Une complétion appelée au plus une fois (lecture terminée ou délai écoulé, le premier gagne).
++final class OneShot<Value> {
++    private let lock = NSLock()
++    private var completion: ((Value) -> Void)?
++
++    init(_ completion: @escaping (Value) -> Void) {
++        self.completion = completion
++    }
++
++    func call(_ value: Value) {
++        lock.lock()
++        let work = completion
++        completion = nil
++        lock.unlock()
++        work?(value)
++    }
++}
++
++/// Attente de la réponse à une lecture d'historique (08/12/2026) : le délai de silence repart à chaque fragment
++/// reçu, sans jamais dépasser le maximum. Décision pure, testable sans Bluetooth.
++enum ResponseWait {
++    /// Prochaine échéance d'attente, ou nil : la réponse n'est pas venue, on abandonne.
++    static func nextDeadline(started: Date, lastActivity: Date?, silence: TimeInterval, maximum: TimeInterval,
++                             now: Date) -> Date? {
++        let cap = started.addingTimeInterval(maximum)
++        let quietUntil = max(started, lastActivity ?? started).addingTimeInterval(silence)
++        let deadline = min(cap, quietUntil)
++        return deadline > now ? deadline : nil
++    }
++}
+diff --git a/MedtrumKit/PumpManager/MedtrumPumpManager.swift b/MedtrumKit/PumpManager/MedtrumPumpManager.swift
+index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b660078fbd5f38 100644
+--- a/MedtrumKit/PumpManager/MedtrumPumpManager.swift
++++ b/MedtrumKit/PumpManager/MedtrumPumpManager.swift
+@@ -33,6 +33,46 @@ public class MedtrumPumpManager: DeviceManager {
+         logDeviceIdentifierLock.withLock { logDeviceIdentifierStorage = identifier }
+     }
+ 
++    // MARK: ordres en attente (v98)
++
++    private let commands = PendingCommandCounter()
++    static let pendingCommandExpiry = PendingCommandCounter.expiry
++
++    /// Au moins un ordre (bolus, annulation, basale temporaire, suspension, reprise, profil, alarme, réglages du
++    /// patch, amorçage, activation, arrêt) est entre l'appel de Loop et sa complétion.
++    var hasPendingCommand: Bool {
++        commands.hasPending
++    }
++
++    func beginCommand() {
++        commands.begin()
++    }
++
++    func endCommand() {
++        commands.end()
++    }
++
++    /// Compte l'ordre dès l'entrée et le décompte une seule fois, après sa complétion (quelle que soit la
++    /// sortie). Ne change rien d'autre : la complétion de Loop reçoit la même valeur au même moment.
++    private func trackCommand<Value>(_ completion: @escaping (Value) -> Void) -> (Value) -> Void {
++        commands.track(completion)
++    }
++
++    // MARK: lecture de l'historique (v98)
++
++    /// Fichier d'historique par patch (nil de dossier : rien n'est lu).
++    var historyFile = PumpHistoryFile()
++    /// « Loop pilote le patch » : clé partagée `loopv4.pumpPilot` == "loop" dans les réglages de l'App Group.
++    var historyPilotProvider: () -> Bool = { MedtrumPumpManager.isLoopPiloting() }
++    /// Interrupteur de la lecture de l'historique (`loopv4.pumpHistoryOff` == true).
++    var historyOffProvider: () -> Bool = { MedtrumPumpManager.isHistorySwitchedOff() }
++    /// Avancement de la lecture en cours (affichage seulement, rappelé sur la file de l'historique).
++    var historyProgressHandler: ((HistoryProgress) -> Void)?
++    /// Une seule lecture à la fois, hors du chemin des ordres.
++    private let historyQueue = DispatchQueue(label: "MedtrumKit.history", qos: .utility)
++    private let historyLock = NSLock()
++    private var historyRunQueued = false
++
+     var bluetooth: BluetoothManager!
+     init(state: MedtrumPumpState) {
+         self.state = state
+@@ -331,6 +371,9 @@ public extension MedtrumPumpManager {
+                 )
+ 
+                 completion?(Date.now)
++
++                // Après la réponse à Loop, sur sa propre file : jamais sur le chemin de la boucle.
++                self.runHistoryIfDue()
+             }
+         }
+     }
+@@ -361,6 +404,8 @@ public extension MedtrumPumpManager {
+         activationType: LoopKit.BolusActivationType,
+         completion: @escaping (LoopKit.PumpManagerError?) -> Void
+     ) {
++        let completion = trackCommand(completion)
++
+         guard state.bolusState == .noBolus else {
+             log.error("Pump is in bolus state...")
+             completion(.deviceState(MedtrumConnectError.isBolussing))
+@@ -418,6 +463,7 @@ public extension MedtrumPumpManager {
+     }
+ 
+     func cancelBolus(completion: @escaping (LoopKit.PumpManagerResult<LoopKit.DoseEntry?>) -> Void) {
++        let completion = trackCommand(completion)
+         log.info("Cancelling bolus...")
+ 
+         state.cancelingBolusSince = Date.now
+@@ -482,6 +528,7 @@ public extension MedtrumPumpManager {
+         automatic: Bool,
+         completion: @escaping (LoopKit.PumpManagerError?) -> Void
+     ) {
++        let completion = trackCommand(completion)
+         log.info("Setting temp basal at \(unitsPerHour)U/hr for \(duration)s")
+ 
+         guard state.bolusState == .noBolus else {
+@@ -508,6 +555,7 @@ public extension MedtrumPumpManager {
+ 
+                 self.state.basalState = .active
+                 self.log.info("Cancelled temp basal!")
++                self.scheduleHistoryRead()
+             }
+ 
+             if duration < .ulpOfOne {
+@@ -533,6 +581,7 @@ public extension MedtrumPumpManager {
+             }
+ 
+             self.log.info("Set temp basal!")
++            self.scheduleHistoryRead()
+ 
+             let tempBasalDose = UnfinalizedDose(
+                 tempRate: unitsPerHour,
+@@ -578,6 +627,7 @@ public extension MedtrumPumpManager {
+     }
+ 
+     func suspendPatch(duration: TimeInterval, completion: @escaping ((any Error)?) -> Void) {
++        let completion = trackCommand(completion)
+         log.info("Suspending delivery...")
+ 
+         ensureConnectedAndActive { error in
+@@ -613,6 +663,7 @@ public extension MedtrumPumpManager {
+     }
+ 
+     func resumeDelivery(completion: @escaping ((any Error)?) -> Void) {
++        let completion = trackCommand(completion)
+         log.info("Resuming delivery...")
+ 
+         ensureConnectedAndActive { error in
+@@ -654,6 +705,7 @@ public extension MedtrumPumpManager {
+         items: [LoopKit.RepeatingScheduleValue<Double>],
+         completion: @escaping (Result<LoopKit.BasalRateSchedule, any Error>) -> Void
+     ) {
++        let completion = trackCommand(completion)
+         log.info("Sync-ing basal schedule...")
+         guard let basalSchedule = DailyValueSchedule<Double>(dailyItems: items) else {
+             completion(.failure(NSError(domain: "Basal schedule is empty...", code: -1)))
+@@ -696,6 +748,7 @@ public extension MedtrumPumpManager {
+     }
+ 
+     func primePatch(_ completion: @escaping (MedtrumPrimePatchResult) -> Void) {
++        let completion = trackCommand(completion)
+         log.info("Start priming patch...")
+ 
+         if state.pumpSN.isEmpty {
+@@ -751,6 +804,7 @@ public extension MedtrumPumpManager {
+     }
+ 
+     func activatePatch(_ completion: @escaping (MedtrumActivatePatchResult) -> Void) {
++        let completion = trackCommand(completion)
+         log.info("Activate patch pump...")
+ 
+         bluetooth.ensureConnected { error in
+@@ -819,6 +873,10 @@ public extension MedtrumPumpManager {
+ 
+                 self.emitPumpEvents(events)
+ 
++                // Fichiers d'historique de plus de 365 jours : hors du chemin de l'activation.
++                let historyFile = self.historyFile
++                DispatchQueue.global(qos: .utility).async { historyFile.purge(now: Date.now) }
++
+                 self.log.info("Patch activated!")
+                 completion(.success)
+                 return
+@@ -827,6 +885,7 @@ public extension MedtrumPumpManager {
+     }
+ 
+     func deactivatePatch(_ completion: @escaping (MedtrumDeactivatePatchResult) -> Void) {
++        let completion = trackCommand(completion)
+         log.info("Deactivate patch pump...")
+ 
+         bluetooth.ensureConnected { error in
+@@ -912,6 +971,7 @@ public extension MedtrumPumpManager {
+     }
+ 
+     func clearAlert(alertType: AlertType, completion: @escaping (Bool) -> Void) {
++        let completion = trackCommand(completion)
+         log.info("Clearing alert - alertType: \(alertType.rawValue)")
+ 
+         ensureConnectedAndActive { error in
+@@ -943,6 +1003,7 @@ public extension MedtrumPumpManager {
+     }
+ 
+     func updatePatchSettings(completion: @escaping (MedtrumUpdatePatchResult) -> Void) {
++        let completion = trackCommand(completion)
+         log.info("Update patch settings...")
+ 
+         ensureConnectedAndActive { error in
+@@ -1035,6 +1096,7 @@ public extension MedtrumPumpManager {
+ 
+         state.bolusDose = nil
+         state.lastSync = Date.now
++        scheduleHistoryRead()
+         notifyStateDidChange()
+ 
+         pumpDelegate.notify { delegate in
+@@ -1076,6 +1138,7 @@ public extension MedtrumPumpManager {
+ 
+         state.lastSync = Date.now
+         state.bolusDose = nil
++        scheduleHistoryRead()
+         notifyStateDidChange()
+ 
+         pumpDelegate.notify { delegate in
+@@ -1101,6 +1164,7 @@ public extension MedtrumPumpManager {
+ 
+         let dose = doseEntry.toDoseEntry()
+         state.bolusDose = nil
++        scheduleHistoryRead()
+ 
+         pumpDelegate.notify { delegate in
+             guard let delegate = delegate else {
+@@ -1114,6 +1178,264 @@ public extension MedtrumPumpManager {
+         return [NewPumpEvent.bolus(dose: dose)]
+     }
+ 
++    // MARK: lecture de l'historique (v98)
++
++    static func isHistorySwitchedOff() -> Bool {
++        guard let group = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String,
++              let defaults = UserDefaults(suiteName: group)
++        else {
++            return false
++        }
++
++        return defaults.bool(forKey: HistorySchedule.switchKey)
++    }
++
++    static func isLoopPiloting() -> Bool {
++        guard let group = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String,
++              let defaults = UserDefaults(suiteName: group)
++        else {
++            return false
++        }
++
++        return defaults.string(forKey: "loopv4.pumpPilot") == "loop"
++    }
++
++    /// Une lecture sera due dans `delay` secondes (fin de bolus, pose ou annulation d'une basale temporaire).
++    /// Un rendez-vous déjà plus proche n'est pas repoussé.
++    func scheduleHistoryRead(after delay: TimeInterval = 180) {
++        state.historyDueAt = HistorySchedule.nextDueAt(existing: state.historyDueAt, now: Date.now, delay: delay)
++        notifyStateDidChange()
++    }
++
++    /// Conditions de la spec 1.5, sans l'échéance. Aucune connexion n'est ouverte pour lire.
++    func historyMayRead() -> Bool {
++        HistorySchedule.mayRead(
++            piloted: historyPilotProvider(),
++            patchRunning: state.pumpState.isRunning,
++            noBolus: state.bolusState == .noBolus,
++            noPendingCommand: !hasPendingCommand,
++            fileAvailable: historyFile.isAvailable,
++            connected: state.isConnected,
++            switchedOff: historyOffProvider()
++        )
++    }
++
++    /// Lance une lecture (au plus 60 enregistrements) si elle est due et permise. Rend la main tout de suite :
++    /// la lecture se fait sur sa propre file, jamais sur celle de Loop ni des ordres.
++    func runHistoryIfDue(now: Date = Date.now) {
++        guard !state.historyPatchId.isEmpty,
++              HistorySchedule.isDue(
++                  dueAt: state.historyDueAt,
++                  lastReadAt: state.historyLastReadAt,
++                  now: now,
++                  failures: state.historyConsecutiveFailures
++              ),
++              historyMayRead()
++        else {
++            return
++        }
++
++        historyLock.lock()
++        guard !historyRunQueued else {
++            historyLock.unlock()
++            return
++        }
++        historyRunQueued = true
++        historyLock.unlock()
++
++        historyQueue.async { [weak self] in
++            guard let self else {
++                return
++            }
++            defer {
++                self.historyLock.lock()
++                self.historyRunQueued = false
++                self.historyLock.unlock()
++            }
++
++            guard self.historyMayRead() else {
++                return
++            }
++
++            _ = self.performHistoryRun(limit: HistorySyncer.defaultLimit, mayContinue: { self.historyMayRead() })
++        }
++    }
++
++    /// Horloge du patch moins celle de l'iPhone (s), nil tant que l'heure du patch n'a jamais été lue.
++    func historyClockOffset() -> Double? {
++        guard state.pumpTime != state.pumpTimeSyncedAt else {
++            return nil
++        }
++
++        return state.pumpTime.timeIntervalSince(state.pumpTimeSyncedAt)
++    }
++
++    /// À appeler sur `historyQueue`. Un enregistrement par écriture (délai 5 s), la ligne est écrite avant
++    /// que le compteur n'avance.
++    private func performHistoryRun(limit: Int?, mayContinue: @escaping () -> Bool) -> HistorySyncOutcome {
++        let startPatch = state.historyPatchId
++        var counters = HistoryCounters(
++            patchId: UInt16(truncatingIfNeeded: startPatch.toUInt64()),
++            current: state.historyCurrentSequence,
++            synced: state.historySyncedSequence,
++            failures: state.historyConsecutiveFailures
++        )
++        let activatedAt = state.patchActivatedAt ?? Date.now
++
++        let syncer = HistorySyncer(
++            read: { [weak self] index, patchId in
++                guard let bluetooth = self?.bluetooth else {
++                    return .failure(error: .noManager)
++                }
++
++                return bluetooth.write(
++                    GetRecordPacket(recordIndex: index, patchId: patchId),
++                    timeout: HistorySyncer.readTimeout,
++                    silence: HistorySyncer.readSilence
++                )
++            },
++            store: { [weak self] response in
++                guard let self else {
++                    throw PumpHistoryFileError.unavailable
++                }
++
++                try self.historyFile.append(
++                    response,
++                    readAt: Date.now,
++                    clockOffset: self.historyClockOffset(),
++                    activatedAt: activatedAt
++                )
++                self.historyProgressHandler?(HistoryProgress(
++                    synced: Int(response.sequence),
++                    current: max(self.state.historyCurrentSequence, Int(response.sequence))
++                ))
++            },
++            mayContinue: mayContinue
++        )
++
++        let outcome = syncer.run(&counters, limit: limit)
++        let now = Date.now
++
++        // Le patch a changé pendant la lecture : ces compteurs ne sont plus les siens.
++        guard state.historyPatchId == startPatch else {
++            log.warning("History: patch changed during the read, counters left alone")
++            return outcome
++        }
++
++        state.historySyncedSequence = counters.synced
++        state.historyCurrentSequence = max(state.historyCurrentSequence, counters.current)
++        state.historyConsecutiveFailures = counters.failures
++
++        switch outcome {
++        case .upToDate,
++             .read:
++            state.historyLastReadAt = now
++            state.historyDueAt = counters.synced < state.historyCurrentSequence ? now : nil
++        case .yielded:
++            state.historyDueAt = now
++        case .failed:
++            state.historyDueAt = now.addingTimeInterval(HistorySchedule.retryDelay)
++        }
++
++        log.info("History read: \(outcome), synced \(counters.synced)/\(state.historyCurrentSequence)")
++        notifyStateDidChange()
++        return outcome
++    }
++
++    /// Lecture complète avant l'arrêt du patch (sans limite de 60, en cédant toujours aux ordres).
++    /// Vrai si tout l'historique du patch est gardé (`synced == current`), ou si rien ne devait l'être.
++    func readHistoryBeforeDeactivation(completion originalCompletion: @escaping (Bool) -> Void) {
++        #if targetEnvironment(simulator)
++            originalCompletion(true)
++            return
++        #else
++            // Interrupteur coupé, ou Loop ne pilote pas ce patch : rien à garder, rien n'est lu.
++            guard !HistorySchedule.skipsDeactivationRead(
++                switchedOff: historyOffProvider(),
++                piloted: historyPilotProvider()
++            ) else {
++                originalCompletion(true)
++                return
++            }
++
++            // L'arrêt du patch n'attend jamais plus de 3 min à cause de la lecture : au-delà, avertissement.
++            let started = Date.now
++            let once = OneShot(originalCompletion)
++            let completion: (Bool) -> Void = { once.call($0) }
++            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + HistorySchedule.deactivationBudget) {
++                once.call(false)
++            }
++            let deadline = started.addingTimeInterval(HistorySchedule.deactivationBudget - HistorySchedule.deactivationReadMargin)
++
++            guard historyFile.isAvailable else {
++                log.error("History: no folder to keep the history in")
++                completion(false)
++                return
++            }
++
++            ensureConnectedAndActive { error in
++                if let error = error {
++                    self.log.error("History before deactivation: failed to connect: \(error.localizedDescription)")
++                    completion(false)
++                    return
++                }
++
++                // Met à jour le numéro du dernier enregistrement avant de lire.
++                self.syncPumpData { syncedAt in
++                    self.historyQueue.async {
++                        guard syncedAt != nil, !self.state.historyPatchId.isEmpty else {
++                            completion(false)
++                            return
++                        }
++
++                        let outcome = self.performHistoryRun(limit: HistorySchedule.deactivationLimit, mayContinue: {
++                            Date.now < deadline && !self.hasPendingCommand && self.state.bolusState == .noBolus
++                                && self.state.isConnected
++                        })
++
++                        switch outcome {
++                        case .upToDate,
++                             .read:
++                            completion(self.state.historySyncedSequence >= self.state.historyCurrentSequence)
++                        case .yielded,
++                             .failed:
++                            completion(false)
++                        }
++                    }
++                }
++            }
++        #endif
++    }
++
++    /// Avancement de l'historique du patch d'après les compteurs gardés (lecture seule).
++    /// Pourquoi rien ne serait lu (interrupteur coupé, patch non piloté), nil si la lecture est permise.
++    internal var historySkipReason: String? {
++        HistorySchedule.skipReason(switchedOff: historyOffProvider(), piloted: historyPilotProvider())
++    }
++
++    internal var historyProgress: HistoryProgress {
++        HistoryProgress(synced: state.historySyncedSequence, current: state.historyCurrentSequence)
++    }
++
++    /// Bouton « Lire la pompe maintenant » : la même lecture que celle d'avant l'arrêt du patch (lecture seule,
++    /// jamais de commande de délivrance), avec son avancement. Vrai si tout l'historique est gardé.
++    internal func readHistoryNow(
++        onProgress: @escaping (HistoryProgress) -> Void,
++        completion: @escaping (Bool) -> Void
++    ) {
++        // Rien n'est lu dans ces cas : jamais de « Historique lu » (la raison est affichée par l'appelant).
++        guard historySkipReason == nil else {
++            completion(false)
++            return
++        }
++
++        historyProgressHandler = onProgress
++        readHistoryBeforeDeactivation { [weak self] complete in
++            self?.historyProgressHandler = nil
++            completion(complete)
++        }
++    }
++
+     private func ensureConnectedAndActive(_ completion: @escaping (MedtrumConnectError?) -> Void) {
+         guard !state.pumpState.isSetup else {
+             log.warning("No active patch, failing immediately")
+diff --git a/MedtrumKit/PumpManager/MedtrumPumpState.swift b/MedtrumKit/PumpManager/MedtrumPumpState.swift
+index 6ebc62ac687c4fbdae4eee269b8130bf38135ecd..595083580c17cebc20d40f7a4d62eab73f009306 100644
+--- a/MedtrumKit/PumpManager/MedtrumPumpState.swift
++++ b/MedtrumKit/PumpManager/MedtrumPumpState.swift
+@@ -70,6 +70,14 @@ public class MedtrumPumpState: RawRepresentable {
+         battery = rawValue["battery"] as? Double ?? 0
+         notificationAfterActivation = rawValue["notificationAfterActivation"] as? TimeInterval ?? .hours(72)
+ 
++        // Lecture de l'historique de la pompe (v98) : absent des anciens états, tout à zéro.
++        historyPatchId = rawValue["historyPatchId"] as? Data ?? Data()
++        historyCurrentSequence = rawValue["historyCurrentSequence"] as? Int ?? 0
++        historySyncedSequence = rawValue["historySyncedSequence"] as? Int ?? 0
++        historyLastReadAt = rawValue["historyLastReadAt"] as? Date
++        historyConsecutiveFailures = rawValue["historyConsecutiveFailures"] as? Int ?? 0
++        historyDueAt = rawValue["historyDueAt"] as? Date
++
+         if let expiryModeRaw = rawValue["expiryMode"] as? ExpiryMode.RawValue {
+             expiryMode = ExpiryMode(rawValue: expiryModeRaw) ?? .default
+         } else if let expirationTimer = rawValue["expirationTimer"] as? UInt8 {
+@@ -154,6 +162,12 @@ public class MedtrumPumpState: RawRepresentable {
+         expiryMode = .default
+         notificationAfterActivation = .hours(72)
+         previousPatch = nil
++        historyPatchId = Data()
++        historyCurrentSequence = 0
++        historySyncedSequence = 0
++        historyLastReadAt = nil
++        historyConsecutiveFailures = 0
++        historyDueAt = nil
+ 
+         if let basal = basal {
+             basalSchedule = BasalSchedule(entries: basal.items)
+@@ -197,6 +211,12 @@ public class MedtrumPumpState: RawRepresentable {
+         value["expiryMode"] = expiryMode.rawValue
+         value["notificationAfterActivation"] = notificationAfterActivation
+         value["useSilentTones"] = useSilentTones
++        value["historyPatchId"] = historyPatchId
++        value["historyCurrentSequence"] = historyCurrentSequence
++        value["historySyncedSequence"] = historySyncedSequence
++        value["historyLastReadAt"] = historyLastReadAt
++        value["historyConsecutiveFailures"] = historyConsecutiveFailures
++        value["historyDueAt"] = historyDueAt
+ 
+         if let previousPatch = previousPatch {
+             do {
+@@ -255,6 +275,19 @@ public class MedtrumPumpState: RawRepresentable {
+ 
+     public var previousPatch: PreviousPatch?
+ 
++    // Historique de la pompe (lecture seule, v98). Loop les lit dans `rawState` sous ces noms.
++    /// Patch (4 octets, comme `patchId`) auquel appartiennent les compteurs ci-dessous.
++    public var historyPatchId: Data
++    /// Dernier numéro d'enregistrement écrit par le patch (max de ce que Synchronize a annoncé).
++    public var historyCurrentSequence: Int
++    /// Dernier enregistrement lu ET gardé dans le fichier.
++    public var historySyncedSequence: Int
++    /// Dernière lecture réussie.
++    public var historyLastReadAt: Date?
++    public var historyConsecutiveFailures: Int
++    /// Une lecture est due à partir de cet instant.
++    public var historyDueAt: Date?
++
+     public var deviceType: UInt8
+     public var swVersion: String
+ 
+diff --git a/MedtrumKit/PumpManager/PendingCommandCounter.swift b/MedtrumKit/PumpManager/PendingCommandCounter.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..cce6b5fef84237043f8c451ce8131c569a48c25a
+--- /dev/null
++++ b/MedtrumKit/PumpManager/PendingCommandCounter.swift
+@@ -0,0 +1,51 @@
++import Foundation
++
++/// Compteur des ordres de dose entre l'appel de Loop et leur complétion, sous verrou.
++/// Un ordre dont la complétion ne revient jamais (`ensureConnected` en orpheline parfois) cesse de compter
++/// au bout de `expiry`, pour ne pas bloquer la lecture de l'historique pour toujours.
++final class PendingCommandCounter {
++    static let expiry: TimeInterval = 180
++
++    private let lock = NSLock()
++    private var dates: [Date] = []
++
++    var hasPending: Bool {
++        lock.withLock {
++            let limit = Date.now.addingTimeInterval(-Self.expiry)
++            dates.removeAll { $0 < limit }
++            return !dates.isEmpty
++        }
++    }
++
++    func begin() {
++        lock.withLock { dates.append(Date.now) }
++    }
++
++    /// Jamais négatif : un décompte en trop est ignoré.
++    func end() {
++        lock.withLock {
++            if !dates.isEmpty {
++                dates.removeFirst()
++            }
++        }
++    }
++
++    /// Compte maintenant, décompte une seule fois après la complétion (même si elle est appelée deux fois).
++    func track<Value>(_ completion: @escaping (Value) -> Void) -> (Value) -> Void {
++        begin()
++        let guardLock = NSLock()
++        var finished = false
++        return { [weak self] value in
++            completion(value)
++
++            guardLock.lock()
++            let first = !finished
++            finished = true
++            guardLock.unlock()
++
++            if first {
++                self?.end()
++            }
++        }
++    }
++}
+diff --git a/MedtrumKit/PumpManager/PeripheralManager.swift b/MedtrumKit/PumpManager/PeripheralManager.swift
+index c2d2cb1b2a85afa77e434e41ec32593858ec18f4..9a32a887f6985b122cbc73e2ae919b9b7defe577 100644
+--- a/MedtrumKit/PumpManager/PeripheralManager.swift
++++ b/MedtrumKit/PumpManager/PeripheralManager.swift
+@@ -24,6 +24,8 @@ class PeripheralManager: NSObject {
+     private var currentSequence: UInt8 = 0
+     private var writeQueue: MedtrumKitDispatchGroup?
+     private var writeResponse: MedtrumWriteResult<Any>?
++    /// Heure du dernier fragment accepté pour la commande en cours (attente avec silence, `ResponseWait`).
++    private var lastFragmentAt: Date?
+     private var isInvalidated = false
+     private var isReadyStorage = false
+     /* end */
+@@ -78,7 +80,10 @@ class PeripheralManager: NSObject {
+         return isInvalidated
+     }
+ 
+-    func writePacket(_ packet: any MedtrumBasePacketProtocol) -> MedtrumWriteResult<Any> {
++    /// `timeout` : 30 s pour les ordres (inchangé). `silence` (lecture de l'historique) : l'attente repart à chaque
++    /// fragment reçu, abandon après `silence` sans rien recevoir ou au plus tard après `timeout`.
++    func writePacket(_ packet: any MedtrumBasePacketProtocol, timeout: TimeInterval = 30,
++                     silence: TimeInterval? = nil) -> MedtrumWriteResult<Any> {
+         guard let characteristic = writeCharacteristic else {
+             log.error("No write characteristic found... Device might be disconnected...")
+             return .failure(error: .noWriteCharacteristic)
+@@ -103,6 +108,7 @@ class PeripheralManager: NSObject {
+         writeQueue = writeQ
+         currentPacket = packet
+         currentSequence = writeSequence
++        lastFragmentAt = nil
+         stateLock.unlock()
+ 
+         let packages = packet.encode(sequenceNumber: writeSequence)
+@@ -117,7 +123,21 @@ class PeripheralManager: NSObject {
+         }
+ 
+         // Wait for response or timeout timer...
+-        _ = writeQ.wait(timeout: .now() + .seconds(30))
++        if let silence {
++            let started = Date()
++            var deadline = ResponseWait.nextDeadline(started: started, lastActivity: nil, silence: silence,
++                                                     maximum: timeout, now: started)
++            while let current = deadline {
++                if writeQ.wait(timeout: .now() + max(0, current.timeIntervalSinceNow)) == .success { break }
++                stateLock.lock()
++                let last = lastFragmentAt
++                stateLock.unlock()
++                deadline = ResponseWait.nextDeadline(started: started, lastActivity: last, silence: silence,
++                                                     maximum: timeout, now: Date())
++            }
++        } else {
++            _ = writeQ.wait(timeout: .now() + timeout)
++        }
+ 
+         // Tear down as one step: on timeout the delegate may still be mid-flight, and this is
+         // what tells it the command is no longer current.
+@@ -359,13 +379,13 @@ extension PeripheralManager: CBPeripheralDelegate {
+         // a continuation fragment for ordering and CRC only, so a late fragment of an abandoned
+         // command would otherwise be appended to whatever packet is now in flight - with a valid
+         // CRC and a matching fragment index, so nothing downstream would notice.
+-        if data.count > 2, data[2] != sequence {
++        // (Ce contrôle, le décodage et le cas « en attente » sont dans ResponseAssembler.)
++        let step = ResponseAssembler.receive(data, into: &packet, expectedSequence: sequence)
++        if step == .ignored {
+             log.warning("Ignoring response for sequence \(data[2]), waiting on \(sequence)")
+             return
+         }
+ 
+-        packet.decode(data)
+-
+         stateLock.lock()
+         guard currentSequence == sequence, writeQueue != nil else {
+             // writePacket timed out while we were decoding, and may already have started
+@@ -375,16 +395,18 @@ extension PeripheralManager: CBPeripheralDelegate {
+             return
+         }
+         currentPacket = packet
++        lastFragmentAt = Date()
+         stateLock.unlock()
+ 
+-        guard packet.isComplete else {
++        if step == .waiting {
+             log.debug("Waiting for more data...")
+             return
+         }
+ 
+-        if packet.responseCode == 16384 {
+-            // Need to skip to packet
+-            log.debug("Skipping this message - data: \(packet.totalData.hexEncodedString())")
++        if step == .pendingSkipped {
++            // « En attente » : le paquet a été remis à zéro (et gardé dans currentPacket ci-dessus),
++            // la vraie réponse de la même séquence arrivera dans un message neuf.
++            log.debug("Pump answered \"pending\", waiting for the real response")
+             return
+         }
+ 
+@@ -488,6 +510,9 @@ extension PeripheralManager: CBPeripheralDelegate {
+ 
+                 if let pumpManager = self.pumpManager {
+                     StateSyncer.fetchPatchTimeIfStale(pumpManager: pumpManager)
++
++                    // Après la synchronisation, sur le chemin de fond (jamais pendant un bolus).
++                    pumpManager.runHistoryIfDue()
+                 }
+             }
+         }
+diff --git a/MedtrumKit/PumpManager/PumpHistoryFile.swift b/MedtrumKit/PumpManager/PumpHistoryFile.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..6bf2bd6885a4f721dba569ce0ddb63f738ab3915
+--- /dev/null
++++ b/MedtrumKit/PumpManager/PumpHistoryFile.swift
+@@ -0,0 +1,182 @@
++import Foundation
++
++/// Une ligne du fichier d'historique : contrat « format 1 » (spec v98 1.5), lu par LoopV4Kit.
++/// Dates en secondes depuis 1970, horloge du patch telle que lue.
++struct PumpHistoryLine: Codable, Equatable {
++    var format: Int = 1
++    var patchId: Int
++    var sequence: Int
++    var type: Int
++    var readAt: Date
++    /// Horloge du patch moins horloge de l'iPhone, en secondes ; nil si inconnu.
++    var clockOffset: Double?
++    /// Message reçu, en hexadécimal.
++    var raw: String
++    var bolus: MedtrumBolusRecord?
++    var basal: MedtrumBasalRecord?
++    var dailyTotal: MedtrumDailyTotalRecord?
++
++    init(_ response: GetRecordPacketResponse, readAt: Date, clockOffset: Double?) {
++        patchId = Int(response.patchId)
++        sequence = Int(response.sequence)
++        type = Int(response.type)
++        self.readAt = readAt
++        self.clockOffset = clockOffset
++        raw = response.raw.hexEncodedString()
++        bolus = response.bolus
++        basal = response.basal
++        dailyTotal = response.dailyTotal
++    }
++}
++
++enum PumpHistoryFileError: Error {
++    /// Pas de dossier (App Group introuvable) : rien n'est lu sans pouvoir être gardé.
++    case unavailable
++}
++
++/// Fichier d'historique par patch : `medtrum-<patchId>-<AAAAMMJJ de l'activation>.jsonl`.
++/// Le pilote est le seul à y écrire ; LoopV4Kit le relit.
++final class PumpHistoryFile {
++    static let retention: TimeInterval = 365 * 24 * 3600
++
++    private let directory: URL?
++    private let lock = NSLock()
++
++    /// Dossier commun : `<App Group>/Library/Application Support/LoopV4/pump-history`, l'App Group venant de
++    /// la clé `AppGroupIdentifier` du `Info.plist` de l'app. Clé ou conteneur absent : nil.
++    static var defaultDirectory: URL? {
++        guard let group = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String,
++              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
++        else {
++            return nil
++        }
++
++        return container
++            .appendingPathComponent("Library/Application Support/LoopV4/pump-history", isDirectory: true)
++    }
++
++    /// `directory` nil : aucune écriture possible (`append` échoue).
++    init(directory: URL?) {
++        self.directory = directory
++    }
++
++    convenience init() {
++        self.init(directory: Self.defaultDirectory)
++    }
++
++    var isAvailable: Bool {
++        directory != nil
++    }
++
++    private static var encoder: JSONEncoder {
++        let encoder = JSONEncoder()
++        encoder.dateEncodingStrategy = .secondsSince1970
++        encoder.outputFormatting = [.sortedKeys]
++        return encoder
++    }
++
++    static func fileName(patchId: UInt16, activatedAt: Date) -> String {
++        let formatter = DateFormatter()
++        formatter.locale = Locale(identifier: "en_US_POSIX")
++        formatter.timeZone = TimeZone(identifier: "UTC")
++        formatter.dateFormat = "yyyyMMdd"
++        return "medtrum-\(patchId)-\(formatter.string(from: activatedAt)).jsonl"
++    }
++
++    /// Ajoute la ligne du dossier de l'enregistrement. Lance une erreur si la ligne n'a pas pu être écrite :
++    /// l'appelant n'avance alors pas son compteur. Un enregistrement déjà écrit en dernier (reprise après
++    /// interruption entre l'écriture et le compteur) n'est pas écrit une seconde fois.
++    func append(_ response: GetRecordPacketResponse, readAt: Date, clockOffset: Double?, activatedAt: Date) throws {
++        guard let directory else {
++            throw PumpHistoryFileError.unavailable
++        }
++
++        lock.lock()
++        defer { lock.unlock() }
++
++        let fm = FileManager.default
++        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
++
++        let url = directory.appendingPathComponent(Self.fileName(patchId: response.patchId, activatedAt: activatedAt))
++        let tail = tailInfo(of: url)
++        if let last = tail.lastSequence, last == Int(response.sequence) {
++            return
++        }
++
++        let line = PumpHistoryLine(response, readAt: readAt, clockOffset: clockOffset)
++        var data = try Self.encoder.encode(line)
++        data.append(UInt8(ascii: "\n"))
++        if !tail.endsWithNewline {
++            // Fin de fichier coupée (interruption en pleine écriture) : la ligne neuve repart sur sa propre ligne.
++            data.insert(UInt8(ascii: "\n"), at: 0)
++        }
++
++        if !fm.fileExists(atPath: url.path) {
++            try data.write(to: url, options: .atomic)
++            return
++        }
++
++        let handle = try FileHandle(forWritingTo: url)
++        defer { try? handle.close() }
++
++        try handle.seekToEnd()
++        try handle.write(contentsOf: data)
++        try handle.synchronize()
++    }
++
++    /// Supprime les fichiers jamais modifiés depuis plus de 365 jours.
++    func purge(now: Date) {
++        guard let directory else {
++            return
++        }
++
++        lock.lock()
++        defer { lock.unlock() }
++
++        let fm = FileManager.default
++        let files = (try? fm.contentsOfDirectory(
++            at: directory,
++            includingPropertiesForKeys: [.contentModificationDateKey]
++        )) ?? []
++
++        for file in files where file.pathExtension == "jsonl" && file.lastPathComponent.hasPrefix("medtrum-") {
++            guard let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?
++                .contentModificationDate
++            else {
++                continue
++            }
++
++            if now.timeIntervalSince(modified) > Self.retention {
++                try? fm.removeItem(at: file)
++            }
++        }
++    }
++
++    /// Séquence de la dernière ligne et fin de ligne du fichier (lecture de la fin seulement).
++    private func tailInfo(of url: URL) -> (lastSequence: Int?, endsWithNewline: Bool) {
++        guard let handle = try? FileHandle(forReadingFrom: url),
++              let size = try? handle.seekToEnd(), size > 0
++        else {
++            return (nil, true)
++        }
++        defer { try? handle.close() }
++
++        let window: UInt64 = min(size, 8192)
++        guard (try? handle.seek(toOffset: size - window)) != nil,
++              let tail = try? handle.readToEnd(), !tail.isEmpty
++        else {
++            return (nil, true)
++        }
++
++        let endsWithNewline = tail.last == UInt8(ascii: "\n")
++        let lines = tail.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
++        guard let last = lines.last,
++              let object = try? JSONSerialization.jsonObject(with: Data(last)) as? [String: Any],
++              let sequence = object["sequence"] as? Int
++        else {
++            return (nil, endsWithNewline)
++        }
++
++        return (sequence, endsWithNewline)
++    }
++}
+diff --git a/MedtrumKit/PumpManager/ResponseAssembler.swift b/MedtrumKit/PumpManager/ResponseAssembler.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..714c913f43e6d1013d933347e41f8d9a94c962e7
+--- /dev/null
++++ b/MedtrumKit/PumpManager/ResponseAssembler.swift
+@@ -0,0 +1,42 @@
++import Foundation
++
++/// Où en est la réception d'une réponse de la pompe après un fragment.
++enum ResponseStep: Equatable {
++    /// Fragment d'une autre commande (séquence différente) : rien n'a été touché.
++    case ignored
++    /// Message pas encore complet.
++    case waiting
++    /// Réponse « en attente » (code 16384) : le paquet a été remis à zéro, la vraie réponse suivra.
++    case pendingSkipped
++    /// Message complet, à traiter.
++    case complete
++}
++
++/// Assemblage des fragments d'une réponse, sans Bluetooth (testable seul).
++enum ResponseAssembler {
++    static let pendingResponseCode: UInt16 = 16384
++
++    static func receive(
++        _ data: Data,
++        into packet: inout any MedtrumBasePacketProtocol,
++        expectedSequence: UInt8
++    ) -> ResponseStep {
++        // L'octet 2 répète la séquence de la commande, sur chaque fragment.
++        if data.count > 2, data[2] != expectedSequence {
++            return .ignored
++        }
++
++        packet.decode(data)
++
++        guard packet.isComplete else {
++            return .waiting
++        }
++
++        if packet.responseCode == pendingResponseCode {
++            packet.resetForNextMessage()
++            return .pendingSkipped
++        }
++
++        return .complete
++    }
++}
+diff --git a/MedtrumKit/PumpManager/StateSyncer.swift b/MedtrumKit/PumpManager/StateSyncer.swift
+index 2cecf8e64c9555e12722e028ac26e4aff6660433..3364deefd24490c0d88179e6da3ebdc09f5d847a 100644
+--- a/MedtrumKit/PumpManager/StateSyncer.swift
++++ b/MedtrumKit/PumpManager/StateSyncer.swift
+@@ -125,6 +125,9 @@ enum StateSyncer {
+             state.patchId = UInt64(storage.patchId).toData(length: 4)
+         }
+ 
++        // Historique : on garde le numéro de séquence que le patch annonce (il était jeté jusqu'ici).
++        updateHistoryCounters(state: state, storage: syncResponse.storage, basal: syncResponse.basal)
++
+         if let bolusProgress = syncResponse.bolus {
+             pumpManager.updateBolusProgress(
+                 delivered: bolusProgress.delivered,
+@@ -143,6 +146,36 @@ enum StateSyncer {
+         pumpManager.notifyStateDidChange()
+     }
+ 
++    /// Compteurs de l'historique de la pompe : un nouveau patch remet tout à zéro (lecture depuis 1) ;
++    /// `historyCurrentSequence` ne fait que monter (max de ce que `storage` et `basal` annoncent).
++    /// Ne parle jamais à la pompe.
++    static func updateHistoryCounters(state: MedtrumPumpState, storage: StorageData?, basal: BasalData?) {
++        // Patch de référence : celui de `storage`, à défaut celui de la basale. Sans l'un ni l'autre, rien à faire.
++        guard let patch = storage?.patchId ?? basal?.patchId else {
++            return
++        }
++
++        let patchData = UInt64(patch).toData(length: 4)
++        if patchData != state.historyPatchId {
++            state.historyPatchId = patchData
++            state.historyCurrentSequence = 0
++            state.historySyncedSequence = 0
++            state.historyLastReadAt = nil
++            state.historyConsecutiveFailures = 0
++            state.historyDueAt = nil
++        }
++
++        var current = state.historyCurrentSequence
++        if let storage = storage, storage.patchId == patch {
++            current = max(current, Int(storage.sequence))
++        }
++        // La séquence de la basale ne compte que si elle vient du même patch : jamais de mélange.
++        if let basal = basal, basal.patchId == patch {
++            current = max(current, Int(basal.sequence))
++        }
++        state.historyCurrentSequence = current
++    }
++
+     private static func recordSuspendIfDelivering(
+         state: MedtrumPumpState,
+         basal: BasalData?,
+diff --git a/MedtrumKitTests/Packets/GetRecordPacketTests.swift b/MedtrumKitTests/Packets/GetRecordPacketTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..375ed29b4921adbdb395669f58468f394bfe2c9a
+--- /dev/null
++++ b/MedtrumKitTests/Packets/GetRecordPacketTests.swift
+@@ -0,0 +1,185 @@
++@testable import MedtrumKit
++import XCTest
++
++final class GetRecordPacketTests: XCTestCase {
++    private let sequence: UInt8 = 5
++
++    // MARK: construction de trames
++
++    private func le(_ value: UInt64, _ length: Int) -> [UInt8] {
++        (0 ..< length).map { UInt8((value >> (8 * UInt64($0))) & 0xFF) }
++    }
++
++    /// Message d'enregistrement : en-tête de 6 octets, 0xAA, type, numéro de série, patchId, séquence, données.
++    private func record(
++        type: UInt8,
++        header: UInt8 = 170,
++        patchId: UInt16 = 4660,
++        recordSequence: UInt16 = 57,
++        payload: [UInt8]
++    ) -> Data {
++        var body: [UInt8] = [header, 0, type, 0] + le(0x0102_0304, 4) + le(UInt64(patchId), 2) + le(UInt64(recordSequence), 2)
++        body += payload
++        let length = UInt8(6 + body.count)
++        return Data([length, CommandType.GET_RECORD, sequence, 1, 0, 0] + body)
++    }
++
++    /// Découpe comme la pompe : 20 octets au premier fragment, puis 4 d'en-tête + 15 de données + CRC.
++    private func fragments(_ message: Data) -> [Data] {
++        var result: [Data] = []
++        let firstCount = min(message.count, 19)
++        let first = message.subdata(in: 0 ..< firstCount)
++        result.append(first + Crc8.calculate(first))
++
++        var offset = firstCount
++        var index: UInt8 = 2
++        while offset < message.count {
++            let end = min(offset + 15, message.count)
++            let head = Data([message[0], message[1], message[2], index])
++            let fragment = head + message.subdata(in: offset ..< end)
++            result.append(fragment + Crc8.calculate(fragment))
++            offset = end
++            index += 1
++        }
++        return result
++    }
++
++    private func decode(_ message: Data) -> GetRecordPacket {
++        let packet = GetRecordPacket(recordIndex: 57, patchId: 4660)
++        var proto: any MedtrumBasePacketProtocol = packet
++        for fragment in fragments(message) {
++            proto.decode(fragment)
++        }
++        // Les classes se partagent : `packet` porte le résultat.
++        return packet
++    }
++
++    private func bolusPayload(programmedSteps: UInt16 = 80, deliveredSteps: UInt16 = 50, typeByte: UInt8 = 1) -> [UInt8] {
++        [typeByte, 3, 0, 0] + le(300_000_000, 4) + le(UInt64(programmedSteps), 2) + le(UInt64(deliveredSteps), 2)
++            + le(0, 2) + le(0, 2) + le(0, 2)
++    }
++
++    // MARK: tests
++
++    func testRequestBytes() throws {
++        let packet = GetRecordPacket(recordIndex: 300, patchId: 4660)
++        let frames = packet.encode(sequenceNumber: 0)
++        XCTAssertEqual(frames.count, 1)
++        XCTAssertEqual(packet.getRequestBytes(), Data([0x2C, 0x01, 0x34, 0x12]))
++        XCTAssertEqual(frames[0][1], CommandType.GET_RECORD)
++        XCTAssertEqual(packet.mimimumDataSize, 18)
++    }
++
++    func testBolusRecord() throws {
++        let packet = decode(record(type: 1, payload: bolusPayload()))
++        XCTAssertFalse(packet.failed)
++        XCTAssertTrue(packet.isComplete)
++        XCTAssertTrue(packet.hasEnoughData)
++
++        let response = packet.parseResponse()
++        XCTAssertTrue(response.validHeader)
++        XCTAssertEqual(response.type, 1)
++        XCTAssertEqual(response.serial, 0x0102_0304)
++        XCTAssertEqual(response.patchId, 4660)
++        XCTAssertEqual(response.sequence, 57)
++        XCTAssertNil(response.basal)
++        XCTAssertNil(response.dailyTotal)
++
++        let bolus = try XCTUnwrap(response.bolus)
++        XCTAssertEqual(bolus.programmed, 4.0)
++        XCTAssertEqual(bolus.delivered, 2.5)
++        XCTAssertEqual(bolus.bolusType, 1)
++        XCTAssertFalse(bolus.wizard)
++        XCTAssertEqual(bolus.cause, 3)
++        XCTAssertEqual(bolus.start, Date.fromMedtrumSeconds(300_000_000))
++        XCTAssertEqual(bolus.extendedProgrammed, 0)
++        XCTAssertEqual(response.raw, record(type: 1, payload: bolusPayload()))
++    }
++
++    func testBolusWizardFlagAndAltType() throws {
++        let packet = decode(record(type: 65, payload: bolusPayload(typeByte: 0x11)))
++        let bolus = try XCTUnwrap(packet.parseResponse().bolus)
++        XCTAssertEqual(bolus.bolusType, 1)
++        XCTAssertTrue(bolus.wizard)
++    }
++
++    func testBasalRecordWithEndReason() throws {
++        let payload = le(300_000_000, 4) + le(300_003_600, 4) + [6, 8] + le(6, 2) + le(6, 2) + le(50, 2)
++        let packet = decode(record(type: 2, payload: payload))
++        XCTAssertFalse(packet.failed)
++
++        let response = packet.parseResponse()
++        let basal = try XCTUnwrap(response.basal)
++        XCTAssertNil(response.bolus)
++        XCTAssertEqual(basal.start, Date.fromMedtrumSeconds(300_000_000))
++        XCTAssertEqual(basal.end, Date.fromMedtrumSeconds(300_003_600))
++        XCTAssertEqual(basal.type, 6)
++        XCTAssertEqual(basal.endReason, 8)
++        XCTAssertEqual(basal.rate, 0.3, accuracy: 1e-9)
++        XCTAssertEqual(basal.delivered, 0.3, accuracy: 1e-9)
++        XCTAssertEqual(basal.percent, 50)
++        XCTAssertTrue(basal.endedByPumpStop)
++        XCTAssertEqual(BasalEndReason(rawValue: 8), .STOP_EXPIRED)
++        XCTAssertEqual(BasalEndReason(rawValue: 25), .AUTO_MODE_EXIT_MAX_DELIVERY_TOO_LONG)
++        XCTAssertNil(BasalEndReason(rawValue: 26))
++        XCTAssertFalse(BasalEndReason.SUCCESS.isPumpStop)
++        XCTAssertTrue(BasalEndReason.SUSPEND_LOW_GLUCOSE.isPumpStop)
++        XCTAssertTrue(BasalEndReason.STOP_DISCARD.isPumpStop)
++        XCTAssertFalse(BasalEndReason.PAUSE_INTERRUPT.isPumpStop)
++    }
++
++    func testDailyTotalFloats() throws {
++        var payload = le(300_000_000, 4) + le(3600, 2) + le(1440, 2) + le(0, 4)
++        payload += le(UInt64(Float(32.5).bitPattern), 4) + le(UInt64(Float(18.25).bitPattern), 4)
++        payload += [UInt8](repeating: 0, count: 26) // reste de l'enregistrement
++
++        let response = decode(record(type: 9, payload: payload)).parseResponse()
++        let total = try XCTUnwrap(response.dailyTotal)
++        XCTAssertEqual(total.total, 32.5)
++        XCTAssertEqual(total.basal, 18.25)
++        XCTAssertEqual(total.minutes, 1440)
++        XCTAssertEqual(total.timeZoneOffset, 3600)
++        XCTAssertEqual(total.date, Date.fromMedtrumSeconds(300_000_000))
++    }
++
++    func testInvalidHeader() throws {
++        let response = decode(record(type: 1, header: 171, payload: bolusPayload())).parseResponse()
++        XCTAssertFalse(response.validHeader)
++        XCTAssertNil(response.bolus)
++        XCTAssertNil(response.basal)
++        XCTAssertNil(response.dailyTotal)
++        XCTAssertEqual(response.sequence, 57)
++    }
++
++    func testShortFrameDoesNotCrash() throws {
++        // Chaque longueur de charge utile trop courte pour son type : champ nil, jamais de plantage.
++        for (type, fullLength) in [(UInt8(1), 18), (UInt8(2), 16), (UInt8(9), 20)] {
++            for length in 0 ..< fullLength {
++                let packet = decode(record(type: type, payload: [UInt8](repeating: 1, count: length)))
++                let response = packet.parseResponse()
++                XCTAssertTrue(response.validHeader)
++                XCTAssertNil(response.bolus, "type \(type) longueur \(length)")
++                XCTAssertNil(response.basal, "type \(type) longueur \(length)")
++                XCTAssertNil(response.dailyTotal, "type \(type) longueur \(length)")
++            }
++        }
++
++        // Paquet qui n'a jamais rien reçu, ou à peine un en-tête.
++        let empty = GetRecordPacket(recordIndex: 1, patchId: 1)
++        XCTAssertFalse(empty.parseResponse().validHeader)
++        empty.totalData = Data([1, 2, 3])
++        XCTAssertFalse(empty.parseResponse().validHeader)
++    }
++
++    func testUnknownTypeKeptRaw() throws {
++        let message = record(type: 3, payload: [1, 2, 3, 4, 5, 6])
++        let response = decode(message).parseResponse()
++        XCTAssertTrue(response.validHeader)
++        XCTAssertEqual(response.type, 3)
++        XCTAssertEqual(response.sequence, 57)
++        XCTAssertEqual(response.raw, message)
++        XCTAssertNil(response.bolus)
++        XCTAssertNil(response.basal)
++        XCTAssertNil(response.dailyTotal)
++    }
++}
+diff --git a/MedtrumKitTests/PumpManager/DeactivationHistoryTests.swift b/MedtrumKitTests/PumpManager/DeactivationHistoryTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..95db51179b317c4dd4ef51f756b3d42d168074e0
+--- /dev/null
++++ b/MedtrumKitTests/PumpManager/DeactivationHistoryTests.swift
+@@ -0,0 +1,147 @@
++@testable import MedtrumKit
++import XCTest
++
++final class DeactivationHistoryTests: XCTestCase {
++    private final class FakePump: DeactivationPump {
++        var events: [String] = []
++        var historyComplete: [Bool]
++        var deactivateResult: MedtrumDeactivatePatchResult = .success
++
++        init(historyComplete: [Bool]) {
++            self.historyComplete = historyComplete
++        }
++
++        func readHistoryBeforeDeactivation(completion: @escaping (Bool) -> Void) {
++            events.append("read")
++            completion(historyComplete.isEmpty ? false : historyComplete.removeFirst())
++        }
++
++        func deactivatePatch(_ completion: @escaping (MedtrumDeactivatePatchResult) -> Void) {
++            events.append("deactivate")
++            completion(deactivateResult)
++        }
++
++        func forceDeactivatePatch() {
++            events.append("force")
++        }
++    }
++
++    private func name(_ outcome: DeactivationFlow.Outcome) -> String {
++        switch outcome {
++        case .deactivated: return "deactivated"
++        case .historyWarning: return "warning"
++        case .failed: return "failed"
++        }
++    }
++
++    func testHistoryReadBeforeStop() throws {
++        let pump = FakePump(historyComplete: [true])
++        var outcomes: [String] = []
++
++        DeactivationFlow(pump: pump).start { outcomes.append(self.name($0)) }
++
++        // Lecture d'abord, arrêt ensuite, pas d'avertissement.
++        XCTAssertEqual(pump.events, ["read", "deactivate"])
++        XCTAssertEqual(outcomes, ["deactivated"])
++    }
++
++    func testFailureShowsWarningAndStopsNothing() throws {
++        let pump = FakePump(historyComplete: [false])
++        var outcomes: [String] = []
++
++        DeactivationFlow(pump: pump).start { outcomes.append(self.name($0)) }
++
++        XCTAssertEqual(pump.events, ["read"])
++        XCTAssertEqual(outcomes, ["warning"])
++    }
++
++    func testRetryThenSucceeds() throws {
++        let pump = FakePump(historyComplete: [false, true])
++        let flow = DeactivationFlow(pump: pump)
++        var outcomes: [String] = []
++
++        flow.start { outcomes.append(self.name($0)) }
++        flow.start { outcomes.append(self.name($0)) }
++
++        XCTAssertEqual(pump.events, ["read", "read", "deactivate"])
++        XCTAssertEqual(outcomes, ["warning", "deactivated"])
++    }
++
++    func testContinueAnywayStops() throws {
++        let pump = FakePump(historyComplete: [false])
++        let flow = DeactivationFlow(pump: pump)
++        var outcomes: [String] = []
++
++        flow.start { outcomes.append(self.name($0)) }
++        flow.continueWithoutHistory { outcomes.append(self.name($0)) }
++
++        XCTAssertEqual(pump.events, ["read", "deactivate"])
++        XCTAssertEqual(outcomes, ["warning", "deactivated"])
++    }
++
++    func testStopFailureIsReported() throws {
++        let pump = FakePump(historyComplete: [true])
++        pump.deactivateResult = .failure(error: .connectionFailure)
++        var outcomes: [String] = []
++
++        DeactivationFlow(pump: pump).start { outcomes.append(self.name($0)) }
++
++        XCTAssertEqual(outcomes, ["failed"])
++    }
++
++    func testForcedStopWarnsFirst() throws {
++        let pump = FakePump(historyComplete: [])
++        let flow = DeactivationFlow(pump: pump, forced: true)
++        var outcomes: [String] = []
++
++        flow.startForced { outcomes.append(self.name($0)) }
++        XCTAssertEqual(pump.events, [])
++        XCTAssertEqual(outcomes, ["warning"])
++
++        flow.continueWithoutHistory { outcomes.append(self.name($0)) }
++        XCTAssertEqual(pump.events, ["force"])
++        XCTAssertEqual(outcomes, ["warning", "deactivated"])
++    }
++
++    func testHistoryProgressTexts() {
++        XCTAssertEqual(HistoryProgress(synced: 82, current: 394).text, "82 / 394 lus")
++        XCTAssertEqual(HistoryProgress(synced: 82, current: 394).unread, 312)
++        XCTAssertEqual(HistoryProgress(synced: 82, current: 394).unreadText, "312 enregistrements non lus")
++        XCTAssertEqual(HistoryProgress(synced: 393, current: 394).unreadText, "1 enregistrement non lu")
++        XCTAssertNil(HistoryProgress(synced: 394, current: 394).unreadText)
++        XCTAssertEqual(HistoryProgress(synced: 0, current: 0).text, "—")
++        XCTAssertNil(HistoryProgress(synced: 5, current: 0).unreadText)
++    }
++
++    /// Avancement de la lecture : la syncer lit un enregistrement à la fois, le compteur monte à chaque ligne gardée.
++    func testSyncerAdvancesCounterRecordByRecord() {
++        var stored: [Int] = []
++        var counters = HistoryCounters(patchId: 1, current: 4, synced: 1, failures: 0)
++        let syncer = HistorySyncer(
++            read: { _, _ in .failure(error: .timeout) },
++            store: { stored.append(Int($0.sequence)) },
++            mayContinue: { true }
++        )
++        let outcome = syncer.run(&counters, limit: nil)
++        // Rien n'est lu si la pompe ne répond pas : le compteur ne bouge pas et l'avancement reste « 1 / 4 ».
++        XCTAssertEqual(outcome, .failed(0))
++        XCTAssertTrue(stored.isEmpty)
++        XCTAssertEqual(HistoryProgress(synced: counters.synced, current: counters.current).text, "1 / 4 lus")
++    }
++
++    /// Point 26 : le nom de fonction d'un délégué Bluetooth ne contient plus le mot « error ».
++    func testLogLabelHasNoErrorWord() {
++        let label = MedtrumLogger.label("peripheral(_:didUpdateValueFor:error:)")
++        XCTAssertEqual(label, "peripheral(_:didUpdateValueFor:err:)")
++        XCTAssertFalse(label.contains("error"))
++        XCTAssertEqual(MedtrumLogger.label("doAuthorize(useBackupToken:)"), "doAuthorize(useBackupToken:)")
++    }
++
++    func testSkipReasonNamesTheCause() {
++        XCTAssertEqual(HistorySchedule.skipReason(switchedOff: true, piloted: true),
++                       "Historique non lu : lecture de l'historique désactivée")
++        XCTAssertEqual(HistorySchedule.skipReason(switchedOff: false, piloted: false),
++                       "Historique non lu : patch non piloté par Loop")
++        XCTAssertNil(HistorySchedule.skipReason(switchedOff: false, piloted: true))
++    }
++}
+diff --git a/MedtrumKitTests/PumpManager/HistoryCountersTests.swift b/MedtrumKitTests/PumpManager/HistoryCountersTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..73770aa39345c40736557cf6842bf62cba12f0e9
+--- /dev/null
++++ b/MedtrumKitTests/PumpManager/HistoryCountersTests.swift
+@@ -0,0 +1,179 @@
++import LoopKit
++@testable import MedtrumKit
++import XCTest
++
++final class HistoryCountersTests: XCTestCase {
++    private func patch(_ id: UInt64) -> Data {
++        id.toData(length: 4)
++    }
++
++    private func basal(sequence: Double, patchId: Double) -> BasalData {
++        BasalData(
++            type: .STANDARD,
++            sequence: sequence,
++            patchId: patchId,
++            startTime: Date(timeIntervalSince1970: 1_700_000_000),
++            rate: 0.5,
++            delivery: 0
++        )
++    }
++
++    private func stateWithCounters() -> MedtrumPumpState {
++        let state = MedtrumPumpState(nil)
++        state.historyPatchId = patch(14)
++        state.historyCurrentSequence = 40
++        state.historySyncedSequence = 35
++        state.historyLastReadAt = Date(timeIntervalSince1970: 1_700_000_000)
++        state.historyConsecutiveFailures = 2
++        state.historyDueAt = Date(timeIntervalSince1970: 1_700_000_100)
++        return state
++    }
++
++    func testNewPatchResetsCounters() throws {
++        let state = stateWithCounters()
++
++        StateSyncer.updateHistoryCounters(
++            state: state,
++            storage: StorageData(sequence: 3, patchId: 15),
++            basal: nil
++        )
++
++        XCTAssertEqual(state.historyPatchId, patch(15))
++        XCTAssertEqual(state.historyCurrentSequence, 3)
++        XCTAssertEqual(state.historySyncedSequence, 0)
++        XCTAssertNil(state.historyLastReadAt)
++        XCTAssertEqual(state.historyConsecutiveFailures, 0)
++        XCTAssertNil(state.historyDueAt)
++    }
++
++    func testSamePatchKeepsCounters() throws {
++        let state = stateWithCounters()
++
++        StateSyncer.updateHistoryCounters(
++            state: state,
++            storage: StorageData(sequence: 41, patchId: 14),
++            basal: nil
++        )
++
++        XCTAssertEqual(state.historyCurrentSequence, 41)
++        XCTAssertEqual(state.historySyncedSequence, 35)
++        XCTAssertEqual(state.historyConsecutiveFailures, 2)
++        XCTAssertNotNil(state.historyLastReadAt)
++        XCTAssertNotNil(state.historyDueAt)
++    }
++
++    func testCurrentSequenceTakesMax() throws {
++        let state = stateWithCounters()
++
++        // Le plus grand des trois gagne, et la valeur ne redescend jamais.
++        StateSyncer.updateHistoryCounters(
++            state: state,
++            storage: StorageData(sequence: 38, patchId: 14),
++            basal: basal(sequence: 44, patchId: 14)
++        )
++        XCTAssertEqual(state.historyCurrentSequence, 44)
++
++        StateSyncer.updateHistoryCounters(
++            state: state,
++            storage: StorageData(sequence: 30, patchId: 14),
++            basal: basal(sequence: 20, patchId: 14)
++        )
++        XCTAssertEqual(state.historyCurrentSequence, 44)
++
++        // Sans rien du patch : aucun changement.
++        StateSyncer.updateHistoryCounters(state: state, storage: nil, basal: nil)
++        XCTAssertEqual(state.historyCurrentSequence, 44)
++        XCTAssertEqual(state.historyPatchId, patch(14))
++    }
++
++    func testBasalOfAnotherPatchIsNotMixed() throws {
++        let state = stateWithCounters()
++
++        StateSyncer.updateHistoryCounters(
++            state: state,
++            storage: StorageData(sequence: 41, patchId: 14),
++            basal: basal(sequence: 900, patchId: 13)
++        )
++
++        XCTAssertEqual(state.historyCurrentSequence, 41)
++    }
++
++    func testStateRoundTripKeepsCounters() throws {
++        let state = stateWithCounters()
++
++        let restored = MedtrumPumpState(rawValue: state.rawValue)
++
++        XCTAssertEqual(restored.historyPatchId, state.historyPatchId)
++        XCTAssertEqual(restored.historyCurrentSequence, 40)
++        XCTAssertEqual(restored.historySyncedSequence, 35)
++        XCTAssertEqual(restored.historyLastReadAt, state.historyLastReadAt)
++        XCTAssertEqual(restored.historyConsecutiveFailures, 2)
++        XCTAssertEqual(restored.historyDueAt, state.historyDueAt)
++
++        // Les clés portent les noms de la spec : Loop les lit dans rawState.
++        for key in [
++            "historyPatchId", "historyCurrentSequence", "historySyncedSequence",
++            "historyLastReadAt", "historyConsecutiveFailures", "historyDueAt"
++        ] {
++            XCTAssertNotNil(state.rawValue[key], key)
++        }
++    }
++
++    func testOldStateWithoutCountersStartsAtZero() throws {
++        let restored = MedtrumPumpState(rawValue: [:])
++
++        XCTAssertEqual(restored.historyPatchId, Data())
++        XCTAssertEqual(restored.historyCurrentSequence, 0)
++        XCTAssertEqual(restored.historySyncedSequence, 0)
++        XCTAssertNil(restored.historyLastReadAt)
++        XCTAssertEqual(restored.historyConsecutiveFailures, 0)
++        XCTAssertNil(restored.historyDueAt)
++    }
++
++    func testPendingCommandCounted() throws {
++        // Le pilote ne peut pas être créé dans l'hôte de test (CBCentralManager y échoue) : on teste le compteur
++        // qu'il utilise, avec le même enrobage de complétion que `enactBolus`.
++        let counter = PendingCommandCounter()
++        XCTAssertFalse(counter.hasPending)
++
++        // Bolus démarré sans connexion : la complétion arrive plus tard, en erreur.
++        var storedCompletion: ((String) -> Void)?
++        let tracked = counter.track { (error: String) in
++            XCTAssertEqual(error, "pas de connexion")
++            XCTAssertTrue(counter.hasPending) // encore compté pendant la complétion de Loop
++        }
++        storedCompletion = tracked
++
++        XCTAssertTrue(counter.hasPending)
++        storedCompletion?("pas de connexion")
++        XCTAssertFalse(counter.hasPending)
++
++        // Complétion appelée deux fois : un seul décompte.
++        counter.begin()
++        let other = counter.track { (_: Int) in }
++        other(1)
++        XCTAssertTrue(counter.hasPending)
++        other(2)
++        XCTAssertTrue(counter.hasPending)
++        counter.end()
++        XCTAssertFalse(counter.hasPending)
++    }
++
++    func testBeginEndBalance() throws {
++        let counter = PendingCommandCounter()
++
++        counter.begin()
++        counter.begin()
++        XCTAssertTrue(counter.hasPending)
++        counter.end()
++        XCTAssertTrue(counter.hasPending)
++        counter.end()
++        XCTAssertFalse(counter.hasPending)
++
++        // Un décompte en trop ne rend jamais le compteur négatif.
++        counter.end()
++        counter.begin()
++        XCTAssertTrue(counter.hasPending)
++        counter.end()
++    }
++}
+diff --git a/MedtrumKitTests/PumpManager/HistorySyncerTests.swift b/MedtrumKitTests/PumpManager/HistorySyncerTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa15f2cfb77889c52382f9d03df4efd9a41284df
+--- /dev/null
++++ b/MedtrumKitTests/PumpManager/HistorySyncerTests.swift
+@@ -0,0 +1,321 @@
++@testable import MedtrumKit
++import XCTest
++
++final class HistorySyncerTests: XCTestCase {
++    private let patch: UInt16 = 4660
++
++    private func response(
++        _ sequence: Int,
++        patchId: UInt16? = nil,
++        valid: Bool = true
++    ) -> GetRecordPacketResponse {
++        GetRecordPacketResponse(
++            validHeader: valid, type: 3, serial: 1, patchId: patchId ?? patch, sequence: UInt16(sequence),
++            raw: Data([0xAA, UInt8(sequence & 0xFF)]), bolus: nil, basal: nil, dailyTotal: nil
++        )
++    }
++
++    private func counters(current: Int, synced: Int = 0, failures: Int = 0) -> HistoryCounters {
++        HistoryCounters(patchId: patch, current: current, synced: synced, failures: failures)
++    }
++
++    /// Lecture factice : journal des événements dans l'ordre.
++    private final class Log {
++        var events: [String] = []
++        var reads: [UInt16] = []
++        var stored: [Int] = []
++        var mayContinueCalls = 0
++    }
++
++    private func makeSyncer(
++        _ log: Log,
++        valid: @escaping (Int) -> Bool = { _ in true },
++        storeFails: Bool = false,
++        onRead: @escaping (Int) -> Void = { _ in },
++        mayContinue: @escaping (Int) -> Bool = { _ in true }
++    ) -> HistorySyncer {
++        HistorySyncer(
++            read: { [self] index, patchId in
++                XCTAssertEqual(patchId, patch)
++                log.reads.append(index)
++                log.events.append("r\(index)")
++                onRead(Int(index))
++                return .success(data: response(Int(index), valid: valid(Int(index))))
++            },
++            store: { response in
++                if storeFails {
++                    throw PumpHistoryFileError.unavailable
++                }
++                log.stored.append(Int(response.sequence))
++                log.events.append("s\(response.sequence)")
++            },
++            mayContinue: {
++                log.mayContinueCalls += 1
++                return mayContinue(log.mayContinueCalls)
++            }
++        )
++    }
++
++    func testReadsInOrderAndStoresBeforeAdvancing() throws {
++        let log = Log()
++        var c = counters(current: 3, failures: 2)
++
++        let outcome = makeSyncer(log).run(&c, limit: 60)
++
++        XCTAssertEqual(outcome, .read(3))
++        XCTAssertEqual(log.events, ["r1", "s1", "r2", "s2", "r3", "s3"])
++        XCTAssertEqual(c.synced, 3)
++        XCTAssertEqual(c.failures, 0)
++    }
++
++    func testUpToDateReadsNothing() throws {
++        let log = Log()
++        var c = counters(current: 5, synced: 5, failures: 1)
++
++        XCTAssertEqual(makeSyncer(log).run(&c, limit: 60), .upToDate)
++        XCTAssertTrue(log.reads.isEmpty)
++        XCTAssertEqual(c.failures, 0)
++    }
++
++    func testYieldsWhenCommandWaits() throws {
++        let log = Log()
++        var c = counters(current: 10)
++
++        // Un ordre arrive : refus au 3e contrôle.
++        let outcome = makeSyncer(log, mayContinue: { $0 < 3 }).run(&c, limit: 60)
++
++        XCTAssertEqual(outcome, .yielded(2))
++        XCTAssertEqual(c.synced, 2)
++        XCTAssertEqual(log.reads, [1, 2])
++    }
++
++    func testBolusWaitsAtMostOneRecord() throws {
++        let log = Log()
++        var c = counters(current: 10)
++        var commandWaiting = false
++
++        // L'ordre est posé pendant la lecture n°1 : le n°1 est gardé, aucune lecture n°2.
++        let outcome = makeSyncer(
++            log,
++            onRead: { if $0 == 1 { commandWaiting = true } },
++            mayContinue: { _ in !commandWaiting }
++        ).run(&c, limit: 60)
++
++        XCTAssertEqual(outcome, .yielded(1))
++        XCTAssertEqual(log.reads, [1])
++        XCTAssertEqual(log.stored, [1])
++        XCTAssertEqual(c.synced, 1)
++
++        // Reprise plus tard : elle repart de 2, rien n'est lu deux fois.
++        let later = Log()
++        XCTAssertEqual(makeSyncer(later).run(&c, limit: 60), .read(9))
++        XCTAssertEqual(later.reads, Array(2 ... 10))
++    }
++
++    func testStoreFailureDoesNotAdvance() throws {
++        let log = Log()
++        var c = counters(current: 5)
++
++        let outcome = makeSyncer(log, storeFails: true).run(&c, limit: 60)
++
++        XCTAssertEqual(outcome, .failed(0))
++        XCTAssertEqual(c.synced, 0)
++        XCTAssertEqual(c.failures, 1)
++        XCTAssertEqual(log.reads, [1])
++    }
++
++    func testReadErrorFails() throws {
++        var c = counters(current: 5, synced: 2, failures: 1)
++        let syncer = HistorySyncer(
++            read: { _, _ in .failure(error: .timeout) },
++            store: { _ in XCTFail("rien à garder") },
++            mayContinue: { true }
++        )
++
++        XCTAssertEqual(syncer.run(&c, limit: 60), .failed(0))
++        XCTAssertEqual(c.synced, 2)
++        XCTAssertEqual(c.failures, 2)
++    }
++
++    func testUndecodableSkippedOnceThenFails() throws {
++        let log = Log()
++        var c = counters(current: 6)
++
++        // 1 illisible (gardé brut, sauté), 2 correct, 3 et 4 illisibles de suite : échec au 4.
++        let outcome = makeSyncer(log, valid: { $0 != 1 && $0 != 3 && $0 != 4 }).run(&c, limit: 60)
++
++        XCTAssertEqual(outcome, .failed(3))
++        XCTAssertEqual(log.stored, [1, 2, 3])
++        XCTAssertEqual(c.synced, 3)
++        XCTAssertEqual(c.failures, 1)
++    }
++
++    func testOtherPatchRecordIsRefused() throws {
++        var c = counters(current: 3)
++        let syncer = HistorySyncer(
++            read: { [self] index, _ in .success(data: response(Int(index), patchId: patch + 1)) },
++            store: { _ in XCTFail("jamais d'enregistrement d'un autre patch") },
++            mayContinue: { true }
++        )
++
++        XCTAssertEqual(syncer.run(&c, limit: 60), .failed(0))
++        XCTAssertEqual(c.synced, 0)
++    }
++
++    func testSequenceGoingBackwardsFailsInsteadOfLooping() throws {
++        var c = counters(current: 5, synced: 3)
++        let syncer = HistorySyncer(
++            read: { [self] _, _ in .success(data: response(2)) },
++            store: { _ in XCTFail("rien à garder") },
++            mayContinue: { true }
++        )
++
++        XCTAssertEqual(syncer.run(&c, limit: 60), .failed(0))
++        XCTAssertEqual(c.synced, 3)
++    }
++
++    func testLimitSixty() throws {
++        let log = Log()
++        var c = counters(current: 100)
++
++        XCTAssertEqual(makeSyncer(log).run(&c, limit: 60), .read(60))
++        XCTAssertEqual(c.synced, 60)
++        XCTAssertEqual(log.reads.count, 60)
++
++        // Sans limite (avant l'arrêt du patch) : tout le reste.
++        XCTAssertEqual(makeSyncer(Log()).run(&c, limit: nil), .read(40))
++        XCTAssertEqual(c.synced, 100)
++    }
++
++    func testDueAfterThreeMinutesAndHourly() throws {
++        let now = Date(timeIntervalSince1970: 1_765_000_000)
++
++        XCTAssertEqual(HistorySchedule.delayAfterSend, 180)
++        XCTAssertFalse(HistorySchedule.isDue(
++            dueAt: now.addingTimeInterval(1), lastReadAt: now.addingTimeInterval(-60), now: now
++        ))
++        XCTAssertTrue(HistorySchedule.isDue(
++            dueAt: now, lastReadAt: now.addingTimeInterval(-60), now: now
++        ))
++        // Pas de lecture due, mais la dernière a plus d'une heure.
++        XCTAssertFalse(HistorySchedule.isDue(dueAt: nil, lastReadAt: now.addingTimeInterval(-3600), now: now))
++        XCTAssertTrue(HistorySchedule.isDue(dueAt: nil, lastReadAt: now.addingTimeInterval(-3601), now: now))
++        // Jamais lu : dû.
++        XCTAssertTrue(HistorySchedule.isDue(dueAt: nil, lastReadAt: nil, now: now))
++    }
++
++    func testNextDueIsThreeMinutesAndNeverPushedBack() throws {
++        let now = Date(timeIntervalSince1970: 1_765_000_000)
++
++        XCTAssertEqual(HistorySchedule.nextDueAt(existing: nil, now: now), now.addingTimeInterval(180))
++        XCTAssertEqual(
++            HistorySchedule.nextDueAt(existing: now.addingTimeInterval(10), now: now), now.addingTimeInterval(10)
++        )
++        XCTAssertEqual(
++            HistorySchedule.nextDueAt(existing: now.addingTimeInterval(900), now: now), now.addingTimeInterval(180)
++        )
++        // Déjà dû : reste dû.
++        XCTAssertEqual(
++            HistorySchedule.nextDueAt(existing: now.addingTimeInterval(-60), now: now), now.addingTimeInterval(-60)
++        )
++    }
++
++    func testNotPilotedNoRead() throws {
++        // Pur : pas piloté par Loop, aucune lecture, quelles que soient les autres conditions.
++        XCTAssertFalse(HistorySchedule.mayRead(
++            piloted: false, patchRunning: true, noBolus: true, noPendingCommand: true, fileAvailable: true, connected: true
++        ))
++        XCTAssertTrue(HistorySchedule.mayRead(
++            piloted: true, patchRunning: true, noBolus: true, noPendingCommand: true, fileAvailable: true, connected: true
++        ))
++        for index in 1 ... 5 {
++            let flags = (1 ... 5).map { $0 != index }
++            XCTAssertFalse(HistorySchedule.mayRead(
++                piloted: true, patchRunning: flags[0], noBolus: flags[1], noPendingCommand: flags[2],
++                fileAvailable: flags[3], connected: flags[4]
++            ))
++        }
++    }
++
++    // MARK: corrections de la relecture de sécurité
++
++    func testSwitchOffStopsReads() throws {
++        XCTAssertEqual(HistorySchedule.switchKey, "loopv4.pumpHistoryOff")
++        XCTAssertFalse(HistorySchedule.mayRead(
++            piloted: true, patchRunning: true, noBolus: true, noPendingCommand: true, fileAvailable: true,
++            connected: true, switchedOff: true
++        ))
++        XCTAssertTrue(HistorySchedule.mayRead(
++            piloted: true, patchRunning: true, noBolus: true, noPendingCommand: true, fileAvailable: true,
++            connected: true, switchedOff: false
++        ))
++        // Avant l'arrêt : interrupteur coupé ou pas piloté = on ne lit rien.
++        XCTAssertTrue(HistorySchedule.skipsDeactivationRead(switchedOff: true, piloted: true))
++        XCTAssertTrue(HistorySchedule.skipsDeactivationRead(switchedOff: false, piloted: false))
++        XCTAssertFalse(HistorySchedule.skipsDeactivationRead(switchedOff: false, piloted: true))
++    }
++
++    func testDeactivationReadBounded() throws {
++        XCTAssertEqual(HistorySchedule.deactivationLimit, 300)
++        XCTAssertEqual(HistorySchedule.deactivationBudget, 180)
++        XCTAssertGreaterThan(HistorySchedule.deactivationReadMargin, HistorySyncer.readTimeout)
++
++        // 300 enregistrements au plus : le reste n'est pas lu, donc synced < current (avertissement).
++        let log = Log()
++        var c = counters(current: 500)
++        XCTAssertEqual(makeSyncer(log).run(&c, limit: HistorySchedule.deactivationLimit), .read(300))
++        XCTAssertLessThan(c.synced, c.current)
++
++        // Délai écoulé : la lecture s'arrête avant l'enregistrement suivant.
++        let log2 = Log()
++        var c2 = counters(current: 500)
++        var clock = 0.0
++        let deadline = 54.0
++        let syncer = makeSyncer(log2, onRead: { _ in clock += 5 }, mayContinue: { _ in clock < deadline })
++        XCTAssertEqual(syncer.run(&c2, limit: HistorySchedule.deactivationLimit), .yielded(11))
++        XCTAssertLessThan(c2.synced, c2.current)
++    }
++
++    func testOneShotCallsOnce() throws {
++        var values: [Bool] = []
++        let once = OneShot<Bool> { values.append($0) }
++        once.call(false) // délai écoulé
++        once.call(true) // lecture tardive : ignorée
++        XCTAssertEqual(values, [false])
++    }
++
++    func testAfterFailureWaitsForDueAt() throws {
++        let now = Date(timeIntervalSince1970: 1_765_000_000)
++        let old = now.addingTimeInterval(-7200) // dernière lecture réussie > 1 h
++
++        // Sans échec : l'âge suffit.
++        XCTAssertTrue(HistorySchedule.isDue(dueAt: nil, lastReadAt: old, now: now, failures: 0))
++        // Après un échec : seulement à l'échéance.
++        XCTAssertFalse(HistorySchedule.isDue(dueAt: now.addingTimeInterval(300), lastReadAt: old, now: now, failures: 1))
++        XCTAssertFalse(HistorySchedule.isDue(dueAt: nil, lastReadAt: old, now: now, failures: 2))
++        XCTAssertTrue(HistorySchedule.isDue(dueAt: now, lastReadAt: old, now: now, failures: 1))
++    }
++
++    // 08/12/2026 : la lecture de l'enregistrement 83 échouait chaque fois, le 4e fragment arrivant à 5 s pile.
++    func testResponseWaitRestartsOnEachFragment() {
++        let t0 = Date(timeIntervalSinceReferenceDate: 0)
++        let silence = HistorySyncer.readSilence, maximum = HistorySyncer.readTimeout
++        // Aucun fragment : abandon après le silence.
++        XCTAssertEqual(ResponseWait.nextDeadline(started: t0, lastActivity: nil, silence: silence, maximum: maximum, now: t0),
++                       t0.addingTimeInterval(silence))
++        XCTAssertNil(ResponseWait.nextDeadline(started: t0, lastActivity: nil, silence: silence, maximum: maximum,
++                                               now: t0.addingTimeInterval(silence)))
++        // Cas réel : fragments à +1, +2, +3 s ; à +5 s on attend encore (jusqu'à +11 s), le 4e arrive à +5 s.
++        let after = ResponseWait.nextDeadline(started: t0, lastActivity: t0.addingTimeInterval(3), silence: silence,
++                                              maximum: maximum, now: t0.addingTimeInterval(5))
++        XCTAssertEqual(after, t0.addingTimeInterval(3 + silence))
++        // Fragments continus : jamais au-delà du maximum.
++        XCTAssertEqual(ResponseWait.nextDeadline(started: t0, lastActivity: t0.addingTimeInterval(19), silence: silence,
++                                                 maximum: maximum, now: t0.addingTimeInterval(19)),
++                       t0.addingTimeInterval(maximum))
++        XCTAssertNil(ResponseWait.nextDeadline(started: t0, lastActivity: t0.addingTimeInterval(19.9), silence: silence,
++                                               maximum: maximum, now: t0.addingTimeInterval(maximum)))
++        // Marge : le silence toléré vaut plusieurs fois l'écart observé entre fragments (~1 à 2 s).
++        XCTAssertGreaterThanOrEqual(silence, 6)
++    }
++}
+diff --git a/MedtrumKitTests/PumpManager/PumpHistoryFileTests.swift b/MedtrumKitTests/PumpManager/PumpHistoryFileTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..dade46a959b5d6f0705185a7d2fa718119fb1cd0
+--- /dev/null
++++ b/MedtrumKitTests/PumpManager/PumpHistoryFileTests.swift
+@@ -0,0 +1,163 @@
++@testable import MedtrumKit
++import XCTest
++
++final class PumpHistoryFileTests: XCTestCase {
++    private var directory: URL!
++
++    override func setUpWithError() throws {
++        directory = FileManager.default.temporaryDirectory
++            .appendingPathComponent("pump-history-tests-\(UUID().uuidString)", isDirectory: true)
++    }
++
++    override func tearDownWithError() throws {
++        try? FileManager.default.removeItem(at: directory)
++    }
++
++    private let activatedAt = Date(timeIntervalSince1970: 1_764_000_000) // 2025-11-24 16:00 UTC
++
++    private func referenceLines() throws -> [Data] {
++        let url = Bundle(for: PumpHistoryFileTests.self).url(forResource: "pump-history-v1", withExtension: "jsonl")
++            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("pump-history-v1.jsonl")
++        let data = try Data(contentsOf: url)
++        return data.split(separator: UInt8(ascii: "\n")).map { Data($0) }
++    }
++
++    private func object(_ data: Data) throws -> NSDictionary {
++        try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
++    }
++
++    private func written(patchId: UInt16 = 1234) throws -> [Data] {
++        let name = PumpHistoryFile.fileName(patchId: patchId, activatedAt: activatedAt)
++        let data = try Data(contentsOf: directory.appendingPathComponent(name))
++        return data.split(separator: UInt8(ascii: "\n")).map { Data($0) }
++    }
++
++    private func bolusResponse(sequence: UInt16 = 57) -> GetRecordPacketResponse {
++        GetRecordPacketResponse(
++            validHeader: true, type: 1, serial: 7, patchId: 1234, sequence: sequence,
++            raw: Data([0xAA, 0x00, 0x01]),
++            bolus: MedtrumBolusRecord(
++                start: Date(timeIntervalSince1970: 1_764_999_000), bolusType: 1, wizard: false, cause: 0,
++                programmed: 4.0, delivered: 2.5, extendedProgrammed: 0, extendedMinutes: 0, extendedDelivered: 0
++            ),
++            basal: nil, dailyTotal: nil
++        )
++    }
++
++    func testAppendWritesReferenceLine() throws {
++        let file = PumpHistoryFile(directory: directory)
++
++        try file.append(
++            bolusResponse(), readAt: Date(timeIntervalSince1970: 1_765_000_000), clockOffset: -12, activatedAt: activatedAt
++        )
++
++        let lines = try written()
++        XCTAssertEqual(lines.count, 1)
++        // Mêmes clés, mêmes valeurs que la ligne 1 de la référence de la tâche 13.
++        XCTAssertEqual(try object(lines[0]), try object(referenceLines()[0]))
++        // Clés triées, une ligne terminée par un saut de ligne.
++        let text = try XCTUnwrap(String(data: lines[0], encoding: .utf8))
++        XCTAssertTrue(text.hasPrefix("{\"bolus\":{"))
++        let raw = try Data(contentsOf: directory.appendingPathComponent(
++            PumpHistoryFile.fileName(patchId: 1234, activatedAt: activatedAt)
++        ))
++        XCTAssertEqual(raw.last, UInt8(ascii: "\n"))
++    }
++
++    func testAppendWritesBasalAndDailyTotalReferenceLines() throws {
++        let file = PumpHistoryFile(directory: directory)
++        let basal = GetRecordPacketResponse(
++            validHeader: true, type: 2, serial: 7, patchId: 1234, sequence: 58, raw: Data([0xAA, 0x00, 0x02]),
++            bolus: nil,
++            basal: MedtrumBasalRecord(
++                start: Date(timeIntervalSince1970: 1_764_990_000), end: Date(timeIntervalSince1970: 1_764_993_600),
++                type: 6, endReason: 7, rate: 0.3, delivered: 0.3, percent: 50
++            ),
++            dailyTotal: nil
++        )
++        let total = GetRecordPacketResponse(
++            validHeader: true, type: 3, serial: 7, patchId: 1234, sequence: 59, raw: Data([0xAA, 0x00, 0x03]),
++            bolus: nil, basal: nil,
++            dailyTotal: MedtrumDailyTotalRecord(
++                date: Date(timeIntervalSince1970: 1_764_979_200), timeZoneOffset: 3600, minutes: 1440, total: 32.5, basal: 18.25
++            )
++        )
++
++        try file.append(basal, readAt: Date(timeIntervalSince1970: 1_765_000_100), clockOffset: -12, activatedAt: activatedAt)
++        // Horloge inconnue : la clé clockOffset est absente, comme dans la référence.
++        try file.append(total, readAt: Date(timeIntervalSince1970: 1_765_000_200), clockOffset: nil, activatedAt: activatedAt)
++
++        let lines = try written()
++        let reference = try referenceLines()
++        XCTAssertEqual(lines.count, 2)
++        XCTAssertEqual(try object(lines[0]), try object(reference[1]))
++        XCTAssertEqual(try object(lines[1]), try object(reference[2]))
++    }
++
++    func testFileNameUsesPatchAndActivationDay() throws {
++        XCTAssertEqual(
++            PumpHistoryFile.fileName(patchId: 1234, activatedAt: activatedAt),
++            "medtrum-1234-20251124.jsonl"
++        )
++    }
++
++    func testNoDirectoryNoWrite() throws {
++        let file = PumpHistoryFile(directory: nil)
++        XCTAssertFalse(file.isAvailable)
++
++        XCTAssertThrowsError(
++            try file.append(bolusResponse(), readAt: Date(), clockOffset: nil, activatedAt: activatedAt)
++        )
++        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
++    }
++
++    func testSameSequenceTwiceWritesOnce() throws {
++        let file = PumpHistoryFile(directory: directory)
++
++        try file.append(bolusResponse(), readAt: Date(), clockOffset: nil, activatedAt: activatedAt)
++        try file.append(bolusResponse(), readAt: Date(), clockOffset: nil, activatedAt: activatedAt)
++        try file.append(bolusResponse(sequence: 58), readAt: Date(), clockOffset: nil, activatedAt: activatedAt)
++
++        XCTAssertEqual(try written().count, 2)
++    }
++
++    func testTruncatedLastLineDoesNotCorruptNextOne() throws {
++        let file = PumpHistoryFile(directory: directory)
++        try file.append(bolusResponse(), readAt: Date(), clockOffset: nil, activatedAt: activatedAt)
++
++        let url = directory.appendingPathComponent(PumpHistoryFile.fileName(patchId: 1234, activatedAt: activatedAt))
++        let handle = try FileHandle(forWritingTo: url)
++        try handle.seekToEnd()
++        try handle.write(contentsOf: Data("{\"format\":1,\"patchId\":12".utf8)) // coupée en pleine écriture
++        try handle.close()
++
++        try file.append(bolusResponse(sequence: 58), readAt: Date(), clockOffset: nil, activatedAt: activatedAt)
++
++        let lines = try written()
++        XCTAssertEqual(lines.count, 3)
++        XCTAssertEqual(try object(lines[2])["sequence"] as? Int, 58)
++    }
++
++    func testPurgeKeeps364Days() throws {
++        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
++        let now = Date(timeIntervalSince1970: 1_800_000_000)
++        let day: TimeInterval = 24 * 3600
++
++        func make(_ name: String, ageDays: Double) throws -> URL {
++            let url = directory.appendingPathComponent(name)
++            try Data("x\n".utf8).write(to: url)
++            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-ageDays * day)], ofItemAtPath: url.path)
++            return url
++        }
++
++        let young = try make("medtrum-1-20250101.jsonl", ageDays: 364)
++        let old = try make("medtrum-2-20240101.jsonl", ageDays: 366)
++        let other = try make("autre.jsonl", ageDays: 800)
++
++        PumpHistoryFile(directory: directory).purge(now: now)
++
++        XCTAssertTrue(FileManager.default.fileExists(atPath: young.path))
++        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
++        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
++    }
++}
+diff --git a/MedtrumKitTests/PumpManager/ResponseAssemblerTests.swift b/MedtrumKitTests/PumpManager/ResponseAssemblerTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..474d75e768b5e6efe8360e8b8239af9c4efc688d
+--- /dev/null
++++ b/MedtrumKitTests/PumpManager/ResponseAssemblerTests.swift
+@@ -0,0 +1,79 @@
++@testable import MedtrumKit
++import XCTest
++
++final class ResponseAssemblerTests: XCTestCase {
++    // Trames de SynchronizePacketTests (séquence 4), CRC compris.
++    private let syncFragment1 = Data([23, 3, 4, 1, 0, 0, 2, 160, 5, 59, 15, 132, 59, 90, 1, 0, 50, 0, 110, 48])
++    private let syncFragment2 = Data([23, 3, 4, 2, 6, 0, 0, 182, 224])
++
++    /// Réponse « en attente » (code 16384 = 0x4000, octets 0 puis 64) pour la commande SYNCHRONIZE.
++    private func pendingFrame(sequence: UInt8 = 4) -> Data {
++        let body = Data([6, 3, sequence, 1, 0, 64])
++        return body + Crc8.calculate(body)
++    }
++
++    private func newPacket() -> any MedtrumBasePacketProtocol {
++        SynchronizePacket()
++    }
++
++    func testPendingThenRealResponseCompletes() throws {
++        var packet = newPacket()
++
++        XCTAssertEqual(ResponseAssembler.receive(pendingFrame(), into: &packet, expectedSequence: 4), .pendingSkipped)
++        // Le paquet repart vide.
++        XCTAssertTrue(packet.totalData.isEmpty)
++        XCTAssertEqual(packet.dataSize, 0)
++        XCTAssertEqual(packet.responseCode, 0)
++        XCTAssertFalse(packet.failed)
++
++        XCTAssertEqual(ResponseAssembler.receive(syncFragment1, into: &packet, expectedSequence: 4), .waiting)
++        XCTAssertEqual(ResponseAssembler.receive(syncFragment2, into: &packet, expectedSequence: 4), .complete)
++
++        XCTAssertFalse(packet.failed)
++        XCTAssertEqual(packet.responseCode, 0)
++        XCTAssertTrue(packet.hasEnoughData)
++        let response = try XCTUnwrap(packet as? SynchronizePacket).parseResponse()
++        XCTAssertEqual(response.state, .filled)
++    }
++
++    func testTwoPendingInARow() throws {
++        var packet = newPacket()
++
++        XCTAssertEqual(ResponseAssembler.receive(pendingFrame(), into: &packet, expectedSequence: 4), .pendingSkipped)
++        XCTAssertEqual(ResponseAssembler.receive(pendingFrame(), into: &packet, expectedSequence: 4), .pendingSkipped)
++        XCTAssertEqual(ResponseAssembler.receive(syncFragment1, into: &packet, expectedSequence: 4), .waiting)
++        XCTAssertEqual(ResponseAssembler.receive(syncFragment2, into: &packet, expectedSequence: 4), .complete)
++
++        XCTAssertFalse(packet.failed)
++        XCTAssertEqual(packet.totalData.count, 23)
++    }
++
++    func testOtherSequenceIgnored() throws {
++        var packet = newPacket()
++
++        XCTAssertEqual(ResponseAssembler.receive(pendingFrame(sequence: 9), into: &packet, expectedSequence: 4), .ignored)
++        XCTAssertEqual(ResponseAssembler.receive(syncFragment1, into: &packet, expectedSequence: 7), .ignored)
++        // Rien n'a été touché.
++        XCTAssertTrue(packet.totalData.isEmpty)
++        XCTAssertEqual(packet.dataSize, 0)
++        XCTAssertFalse(packet.failed)
++    }
++
++    func testPlainResponseUnchanged() throws {
++        // Une commande ordinaire sans « en attente » : mêmes octets, même résultat qu'avant.
++        var packet = newPacket()
++
++        XCTAssertEqual(ResponseAssembler.receive(syncFragment1, into: &packet, expectedSequence: 4), .waiting)
++        XCTAssertEqual(ResponseAssembler.receive(syncFragment2, into: &packet, expectedSequence: 4), .complete)
++
++        var reference = SynchronizePacket()
++        reference.decode(syncFragment1)
++        reference.decode(syncFragment2)
++
++        XCTAssertEqual(packet.totalData, reference.totalData)
++        XCTAssertEqual(packet.dataSize, reference.dataSize)
++        XCTAssertEqual(packet.responseCode, reference.responseCode)
++        XCTAssertEqual(packet.failed, reference.failed)
++        XCTAssertEqual(packet.sequenceNumber, reference.sequenceNumber)
++    }
++}
+diff --git a/MedtrumKitTests/PumpManager/pump-history-v1.jsonl b/MedtrumKitTests/PumpManager/pump-history-v1.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..532e4c8babb3b017d16108b30441cb0ff2e4fcaa
+--- /dev/null
++++ b/MedtrumKitTests/PumpManager/pump-history-v1.jsonl
+@@ -0,0 +1,3 @@
++{"format":1,"patchId":1234,"sequence":57,"type":1,"readAt":1765000000.0,"clockOffset":-12.0,"raw":"aa0001","bolus":{"start":1764999000.0,"bolusType":1,"wizard":false,"cause":0,"programmed":4.0,"delivered":2.5,"extendedProgrammed":0,"extendedMinutes":0,"extendedDelivered":0}}
++{"format":1,"patchId":1234,"sequence":58,"type":2,"readAt":1765000100.0,"clockOffset":-12.0,"raw":"aa0002","basal":{"start":1764990000.0,"end":1764993600.0,"type":6,"endReason":7,"rate":0.3,"delivered":0.3,"percent":50}}
++{"format":1,"patchId":1234,"sequence":59,"type":3,"readAt":1765000200.0,"raw":"aa0003","dailyTotal":{"date":1764979200.0,"timeZoneOffset":3600,"minutes":1440,"total":32.5,"basal":18.25}}
 diff --git a/MedtrumKitUI/MedtrumKitPumpManager+UI.swift b/MedtrumKitUI/MedtrumKitPumpManager+UI.swift
 index 5e765122b1d06253e3ba1f1e0511cde9634c2b7e..2797a125bd2e8d8e6d7ca5a7458f751a1e166719 100644
 --- a/MedtrumKitUI/MedtrumKitPumpManager+UI.swift
@@ -34,3 +2826,267 @@ index 5e765122b1d06253e3ba1f1e0511cde9634c2b7e..2797a125bd2e8d8e6d7ca5a7458f751a
                  imageName: "exclamationmark.circle.fill",
                  state: .critical
              )
+diff --git a/MedtrumKitUI/ViewModels/Onboarding/DeactivatePatchViewModel.swift b/MedtrumKitUI/ViewModels/Onboarding/DeactivatePatchViewModel.swift
+index c578dcaebe15f2e9c1bd46ec9c93ddf34a44c8d2..1927ff995b965afd2564ffe3d719f3f7bc067ff6 100644
+--- a/MedtrumKitUI/ViewModels/Onboarding/DeactivatePatchViewModel.swift
++++ b/MedtrumKitUI/ViewModels/Onboarding/DeactivatePatchViewModel.swift
+@@ -5,6 +5,14 @@ class DeactivatePatchViewModel: ObservableObject {
+     @Published var deactivationError = ""
+     @Published var disableButtons = false
+     @Published var is300u = false
++    /// L'historique du patch n'a pas pu être gardé : rien n'est arrêté tant que l'utilisateur n'a pas choisi.
++    @Published var historyWarning = false
++    /// « 82 / 394 lus » pendant la lecture, vide sinon.
++    @Published var historyProgressText = ""
++    /// « 312 enregistrements non lus » à côté de « Continuer quand même », vide si rien n'est à signaler.
++    @Published var unreadText = ""
++
++    private var flow: DeactivationFlow?
+ 
+     private let nextStep: () -> Void
+     private let pumpManager: MedtrumPumpManager?
+@@ -31,9 +39,75 @@ class DeactivatePatchViewModel: ObservableObject {
+                 return
+             }
+ 
++            // Patch muet : rien ne peut être lu, l'avertissement vient d'abord.
++            DispatchQueue.main.async {
++                guard let pumpManager = self.pumpManager else {
++                    self.nextStep()
++                    return
++                }
++
++                let flow = DeactivationFlow(pump: pumpManager, forced: true)
++                self.flow = flow
++                flow.startForced { outcome in
++                    self.handle(outcome)
++                }
++            }
++        }
++    }
++
++    /// « Réessayer » : relit l'historique, puis arrête si tout est gardé.
++    func retryHistory() {
++        guard let flow else {
++            return
++        }
++
++        historyWarning = false
++        isDeactivating = true
++        trackProgress()
++        flow.start { outcome in
+             DispatchQueue.main.async {
+-                self.pumpManager?.forceDeactivatePatch()
+-                self.nextStep()
++                self.handle(outcome)
++            }
++        }
++    }
++
++    /// « Continuer quand même » : l'historique de ce patch est perdu, on arrête.
++    func continueWithoutHistory() {
++        guard let flow else {
++            return
++        }
++
++        historyWarning = false
++        isDeactivating = true
++        flow.continueWithoutHistory { outcome in
++            DispatchQueue.main.async {
++                self.handle(outcome)
++            }
++        }
++    }
++
++    /// Affiche l'avancement de la lecture de l'historique (lecture seule de la pompe).
++    private func trackProgress() {
++        historyProgressText = ""
++        pumpManager?.historyProgressHandler = { [weak self] progress in
++            DispatchQueue.main.async { self?.historyProgressText = progress.text }
++        }
++    }
++
++    private func handle(_ outcome: DeactivationFlow.Outcome) {
++        isDeactivating = false
++        pumpManager?.historyProgressHandler = nil
++        historyProgressText = ""
++
++        switch outcome {
++        case .deactivated:
++            nextStep()
++        case .historyWarning:
++            unreadText = pumpManager?.historySkipReason ?? pumpManager?.historyProgress.unreadText ?? ""
++            historyWarning = true
++        case let .failed(result):
++            if case let .failure(error) = result {
++                deactivationError = error.localizedDescription
+             }
+         }
+     }
+@@ -85,16 +159,13 @@ class DeactivatePatchViewModel: ObservableObject {
+                     return
+                 }
+ 
+-                pumpManager.deactivatePatch { result in
++                // Face ID, puis lecture de l'historique, puis (si tout est gardé) l'arrêt du patch.
++                let flow = DeactivationFlow(pump: pumpManager)
++                self.flow = flow
++                DispatchQueue.main.async { self.trackProgress() }
++                flow.start { outcome in
+                     DispatchQueue.main.async {
+-                        self.isDeactivating = false
+-
+-                        if case let .failure(error) = result {
+-                            self.deactivationError = error.localizedDescription
+-                            return
+-                        }
+-
+-                        self.nextStep()
++                        self.handle(outcome)
+                     }
+                 }
+             }
+diff --git a/MedtrumKitUI/ViewModels/Settings/MedtrumKitSettingsViewModel.swift b/MedtrumKitUI/ViewModels/Settings/MedtrumKitSettingsViewModel.swift
+index 0cc70871040aa90ed78706ba1b0773bb1a48c21f..72d64b0d16609d3a1833f5f925853c9a596e653d 100644
+--- a/MedtrumKitUI/ViewModels/Settings/MedtrumKitSettingsViewModel.swift
++++ b/MedtrumKitUI/ViewModels/Settings/MedtrumKitSettingsViewModel.swift
+@@ -48,6 +48,9 @@ class MedtrumKitSettingsViewModel: PatchLifetimeFormatting, ObservableObject, Pu
+     @Published var showingSuspendPicker = false
+     @Published var hasPreviousPatch = false
+     @Published var isClearingAlert = false
++    /// Lecture de l'historique lancée à la main : en cours, avancement (« 82 / 394 lus ») et résultat.
++    @Published var isReadingHistory = false
++    @Published var historyReadText = ""
+ 
+     @Published var useSilentTones = false {
+         didSet {
+@@ -146,6 +149,39 @@ class MedtrumKitSettingsViewModel: PatchLifetimeFormatting, ObservableObject, Pu
+         pumpManager.addStatusObserver(self, queue: processQueue)
+     }
+ 
++    /// « Lire la pompe maintenant » : lecture seule de l'historique du patch, à lancer avant de changer le réservoir.
++    func readHistoryNow() {
++        guard let pumpManager, !isReadingHistory else {
++            return
++        }
++
++        if let reason = pumpManager.historySkipReason {
++            historyReadText = reason
++            return
++        }
++
++        isReadingHistory = true
++        historyReadText = pumpManager.historyProgress.text
++        pumpManager.readHistoryNow(
++            onProgress: { [weak self] progress in
++                DispatchQueue.main.async { self?.historyReadText = progress.text }
++            },
++            completion: { [weak self] complete in
++                DispatchQueue.main.async {
++                    guard let self, let pumpManager = self.pumpManager else {
++                        return
++                    }
++
++                    let progress = pumpManager.historyProgress
++                    self.isReadingHistory = false
++                    self.historyReadText = complete
++                        ? "Historique lu : \(progress.text)"
++                        : "Lecture incomplète : \(progress.text). Relancez la lecture."
++                }
++            }
++        )
++    }
++
+     deinit {
+         pumpManager?.removeStatusObserver(self)
+     }
+diff --git a/MedtrumKitUI/Views/Onboarding/PatchDeactivationView.swift b/MedtrumKitUI/Views/Onboarding/PatchDeactivationView.swift
+index 776224e3e2ca03284a4b36421b16c9ebe0c58b89..1995bbd321bd37143f563bda0d74c5344c24e7ed 100644
+--- a/MedtrumKitUI/Views/Onboarding/PatchDeactivationView.swift
++++ b/MedtrumKitUI/Views/Onboarding/PatchDeactivationView.swift
+@@ -19,7 +19,35 @@ struct PatchDeactivationView: View {
+             }
+             Spacer()
+ 
+-            if !viewModel.deactivationError.isEmpty {
++            if !viewModel.historyProgressText.isEmpty {
++                Text(verbatim: "Lecture de l'historique : \(viewModel.historyProgressText)")
++                    .foregroundStyle(.secondary)
++                    .padding(.horizontal)
++            }
++
++            if viewModel.historyWarning {
++                Text(verbatim: "L'historique de ce patch sera perdu.")
++                    .foregroundStyle(.red)
++                    .padding(.horizontal)
++
++                if !viewModel.unreadText.isEmpty {
++                    Text(verbatim: viewModel.unreadText)
++                        .foregroundStyle(.red)
++                        .padding(.horizontal)
++                }
++
++                Button(action: { viewModel.retryHistory() }) {
++                    Text(verbatim: "Réessayer")
++                }
++                .buttonStyle(ActionButtonStyle(.secondary))
++                .padding([.bottom, .horizontal])
++
++                Button(action: { viewModel.continueWithoutHistory() }) {
++                    Text(verbatim: "Continuer quand même")
++                }
++                .buttonStyle(ActionButtonStyle(.destructive))
++                .padding([.bottom, .horizontal])
++            } else if !viewModel.deactivationError.isEmpty {
+                 Text(viewModel.deactivationError)
+                     .foregroundStyle(.red)
+             } else if viewModel.disableButtons {
+@@ -31,7 +59,7 @@ struct PatchDeactivationView: View {
+                 Text("Force remove", comment: "Force remove")
+             }
+             .buttonStyle(ActionButtonStyle(.secondary))
+-            .disabled(viewModel.isDeactivating)
++            .disabled(viewModel.isDeactivating || viewModel.historyWarning)
+             .padding([.bottom, .horizontal])
+ 
+             Button(action: { viewModel.deactivate() }) {
+@@ -42,7 +70,7 @@ struct PatchDeactivationView: View {
+                 }
+             }
+             .buttonStyle(ActionButtonStyle(.destructive))
+-            .disabled(viewModel.isDeactivating || viewModel.disableButtons)
++            .disabled(viewModel.isDeactivating || viewModel.disableButtons || viewModel.historyWarning)
+             .padding([.bottom, .horizontal])
+         }
+         .alert(String(localized: "Are you sure?", comment: "title force remove"), isPresented: $showingConfirmationPrompt) {
+diff --git a/MedtrumKitUI/Views/Settings/MedtrumKitSettings.swift b/MedtrumKitUI/Views/Settings/MedtrumKitSettings.swift
+index 03f6bab4c53dbdc4ae6d0fabeb96b79176fa9fde..c7122b0cd2158bd77e61772364d4b26e3820389c 100644
+--- a/MedtrumKitUI/Views/Settings/MedtrumKitSettings.swift
++++ b/MedtrumKitUI/Views/Settings/MedtrumKitSettings.swift
+@@ -337,6 +337,26 @@ struct MedtrumKitSettings: View {
+                 Text("Configuration", comment: "Configuration section")
+             }
+ 
++            Section {
++                Button(action: { viewModel.readHistoryNow() }) {
++                    HStack {
++                        Text(verbatim: "Lire la pompe maintenant")
++                        Spacer()
++                        if viewModel.isReadingHistory {
++                            ActivityIndicator()
++                        }
++                    }
++                }
++                .disabled(viewModel.isReadingHistory || !viewModel.isConnected)
++
++                if !viewModel.historyReadText.isEmpty {
++                    Text(verbatim: viewModel.historyReadText)
++                        .foregroundColor(.secondary)
++                }
++            } header: {
++                Text(verbatim: "Historique de la pompe")
++            }
++
+             Section {
+                 HStack {
+                     Text("Cannula Age", comment: "Text for cannula age (CAGE)")

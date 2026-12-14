@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 #endif
 
-// Bilan du jour (demande de l'utilisateur du 30/11/2026) : basale réellement délivrée, bolus faits par l'utilisateur et bolus
+// Bilan du jour (demande de conception) : basale réellement délivrée, bolus faits par l'utilisateur et bolus
 // envoyés par Loop, ce qui va, ce qui ne va pas, et les changements à envisager. Logique pure, calculée sur les
 // doses réelles du journal d'insuline et les glycémies du jour. Les conseils ne changent JAMAIS un réglage : ils sont
 // à confirmer sur plusieurs jours et à voir avec le diabétologue.
@@ -32,6 +32,34 @@ public struct DayReport: Codable, Equatable, Sendable {
     public var good: [String]
     public var bad: [String]
     public var advice: [String]
+    /// Ce que la pompe a délivré ce jour-là d'après son historique (v98, tâche 26) ; nil sans lecture.
+    public var pumpBolusUnits: Double? = nil
+    public var pumpBasalUnits: Double? = nil
+    /// Journée entièrement lue dans l'historique de la pompe.
+    public var pumpComplete: Bool? = nil
+    /// Écart du réservoir sur la journée (`ReservoirCheck.day`) : ce que Loop comptait et ce que la pompe a délivré (U).
+    public var reservoirCounted: Double? = nil
+    public var reservoirDelivered: Double? = nil
+
+    /// Seuil d'écart entre Loop et la pompe (U), celui de la vérification.
+    static let pumpTolerance = 0.1
+
+    /// « Confirmé par la pompe » si bolus et basale concordent à moins de 0,1 U ; sinon « Selon la pompe : bolus 12,4 U,
+    /// basale 9,8 U » (seulement le chiffre qui diffère). nil si la journée n'est pas entièrement lue.
+    public var pumpLine: String? {
+        guard pumpComplete == true, let pumpBolus = pumpBolusUnits, let pumpBasal = pumpBasalUnits else { return nil }
+        let n: (Double) -> String = { LoopActions.number($0) }
+        var differing: [String] = []
+        if abs(pumpBolus - (userBolusUnits + appBolusUnits)) >= Self.pumpTolerance - 1e-9 { differing.append("bolus \(n(pumpBolus)) U") }
+        if abs(pumpBasal - basalDelivered) >= Self.pumpTolerance - 1e-9 { differing.append("basale \(n(pumpBasal)) U") }
+        return differing.isEmpty ? "Confirmé par la pompe" : "Selon la pompe : " + differing.joined(separator: ", ")
+    }
+
+    /// Une ligne par jour avec l'écart du réservoir (R5) ; nil sans écart ou sans lectures sûres.
+    public var reservoirLine: String? {
+        guard let counted = reservoirCounted, let delivered = reservoirDelivered else { return nil }
+        return "Réservoir : " + ReservoirCheck.Discrepancy(counted: counted, delivered: delivered).text
+    }
 
     public var totalInsulin: Double { basalDelivered + userBolusUnits + appBolusUnits }
 
@@ -55,15 +83,18 @@ public enum DayReportBuilder {
     ///   - autoMealSends: heures des parties de repas envoyées par Loop (journal des actions).
     public static func build(dayStart: Date, now: Date, timeZone: TimeZone, entries: [InsulinLogEntry],
                              scheduledRate: (Date) -> Double?, glucose: [GlucosePoint],
-                             autoMealSends: [Date] = []) -> DayReport {
+                             autoMealSends: [Date] = [], pumpTotals: PumpDayTotals? = nil,
+                             reservoirReadings: [ReservoirCheck.Reading] = [], patchChanges: [Date] = []) -> DayReport {
         let dayEnd = dayStart.addingTimeInterval(24 * 3600)
         let until = min(now, dayEnd)
-        let real = entries.filter { $0.injected }
+        let real = entries.filter { $0.injected && $0.kind != .pumpCorrection }
         let basalEntries = real.filter { $0.kind != .bolus }.sorted { $0.date < $1.date }
 
         // Basale, pas de 5 min.
         var delivered = 0.0, scheduledTotal = 0.0, raised = 0.0, lowered = 0.0
         var nightSteps = 0.0, nightLowered = 0.0
+        // Basale comptée par Loop, datée à la fin de chaque pas (pour le bilan du réservoir).
+        var basalCounted: [ReservoirCheck.Dose] = []
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
         var t = dayStart
@@ -72,7 +103,10 @@ public enum DayReportBuilder {
             let scheduled = scheduledRate(t)
             let running = basalEntries.last { $0.date <= t && ($0.end ?? $0.date) > t }
             let rate: Double? = running.map { $0.kind == .suspend ? 0 : ($0.rate ?? scheduled ?? 0) } ?? scheduled
-            if let rate, rate.isFinite { delivered += rate * length / 3600 }
+            if let rate, rate.isFinite {
+                delivered += rate * length / 3600
+                basalCounted.append(ReservoirCheck.Dose(date: t.addingTimeInterval(length), units: max(0, rate * length / 3600)))
+            }
             if let scheduled, scheduled.isFinite {
                 scheduledTotal += scheduled * length / 3600
                 if let rate {
@@ -104,6 +138,13 @@ public enum DayReportBuilder {
         let user = kept.filter { !$0.automatic }
         let appUnits = app.compactMap(\.units).reduce(0, +)
         let userUnits = user.compactMap(\.units).reduce(0, +)
+
+        // Bilan du réservoir (R5) : baisses du réservoir contre insuline comptée (bolus injectés + basale), segments
+        // sûrs seulement ; nil sans lectures suffisantes ou sous le seuil de 2 U.
+        let reservoir: ReservoirCheck.Discrepancy? = reservoirReadings.isEmpty ? nil : ReservoirCheck.day(
+            readings: reservoirReadings.filter { $0.date >= dayStart && $0.date <= until },
+            counted: basalCounted + kept.map { ReservoirCheck.Dose(date: $0.date, units: $0.units ?? 0) },
+            patchChanges: patchChanges)
 
         // Glycémies.
         let day = glucose.filter { $0.date >= dayStart && $0.date < until && $0.mgdl.isFinite }.sorted { $0.date < $1.date }
@@ -178,7 +219,10 @@ public enum DayReportBuilder {
                          nightLoweredShare: nightSteps >= 3 * 3600 ? nightLowered / nightSteps : nil,
                          userBolusUnits: userUnits, userBolusCount: user.count, appBolusUnits: appUnits,
                          appBolusCount: app.count, timeInRange: tir, lows: lows, peak: peak, minutesAbove250: above250,
-                         good: good, bad: bad, advice: advice)
+                         good: good, bad: bad, advice: advice,
+                         pumpBolusUnits: pumpTotals?.bolus, pumpBasalUnits: pumpTotals?.basal,
+                         pumpComplete: pumpTotals?.complete, reservoirCounted: reservoir?.counted,
+                         reservoirDelivered: reservoir?.delivered)
     }
 }
 
@@ -210,6 +254,13 @@ struct DayReportSection: View {
             row("Bolus faits par toi", "\(n(report.userBolusUnits)) U", detail: "\(report.userBolusCount) bolus, validés ou faits à la main")
             row("Bolus envoyés par Loop", "\(n(report.appBolusUnits)) U", detail: "\(report.appBolusCount) bolus automatiques")
             row("Total", "\(n(report.totalInsulin)) U", detail: nil)
+            if let line = report.pumpLine {
+                Label(line, systemImage: line == "Confirmé par la pompe" ? "checkmark.seal" : "exclamationmark.circle")
+                    .foregroundStyle(line == "Confirmé par la pompe" ? .green : .orange)
+            }
+            if let line = report.reservoirLine {
+                Label(line, systemImage: "drop.triangle").foregroundStyle(.orange)
+            }
             ForEach(report.good, id: \.self) { Label($0, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
             ForEach(report.bad, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
             ForEach(report.advice, id: \.self) { Label($0, systemImage: "lightbulb").foregroundStyle(.blue) }

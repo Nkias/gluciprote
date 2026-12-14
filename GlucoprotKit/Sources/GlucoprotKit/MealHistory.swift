@@ -46,8 +46,10 @@ struct MealCorrelationLine: View {
     var body: some View {
         let before = MealGlucose.before(meal, readings: readings, unit: settings.glucoseUnit)
         let after = MealGlucose.after(meal, readings: readings, unit: settings.glucoseUnit)
+        // Dose annulée : pastille courte, explication sur la ligne en dessous (jamais tronquée).
+        let cancelled = meal.loopDoseCancelled == true
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 6, rowSpacing: 6) {
                 if let before {
                     Pill(text: settings.formatGlucose(before),
                          foreground: color(before), background: soft(before))
@@ -57,8 +59,20 @@ struct MealCorrelationLine: View {
                 if !meal.items.isEmpty {
                     Pill(text: "\(meal.carbs.fr()) g gluc.", foreground: Theme.carbs, background: Theme.carbsSoft)
                 }
-                Pill(text: "\(meal.bolus.fr(settings.bolusDigits)) U",
-                     foreground: Theme.accent, background: Theme.accentSoft)
+                if cancelled {
+                    Pill(text: "Dose annulée", foreground: Theme.accent, background: Theme.accentSoft)
+                } else {
+                    Pill(text: EnteredMealMessages.pillText(automaticEpisode: meal.automaticEpisodeID != nil,
+                             deliveredUnits: meal.automaticDeliveredUnits, mealDate: meal.date, now: .now,
+                             fallback: meal.bolusText),
+                         foreground: Theme.accent, background: Theme.accentSoft)
+                }
+            }
+            if cancelled {
+                Text("Glucides envoyés à Loop, aucune insuline envoyée.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let after {
                 HStack(spacing: 4) {
@@ -118,7 +132,7 @@ enum MealHistoryExport {
                 meal.resolvedMoment.title,
                 before.map { $0.fr(unit.fractionDigits) } ?? "",
                 meal.carbs.fr(),
-                meal.bolus.fr(settings.bolusDigits),
+                meal.bolusText,
                 after.map { $0.fr(unit.fractionDigits) } ?? "",
                 meal.protein.fr(),
                 meal.kcal.fr(0),

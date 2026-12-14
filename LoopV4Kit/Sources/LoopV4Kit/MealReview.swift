@@ -160,33 +160,29 @@ public enum MealReview {
         return result
     }
 
-    /// Phrase d'analyse : hypo d'abord, puis le pic, puis le décalage d'heure.
+    /// Phrase d'analyse : hypo d'abord, puis le pic, puis le décalage d'heure. La prévision est celle du fantôme :
+    /// un pic réel plus haut que prévu n'est pas une erreur de l'utilisateur (lot 11).
     static func analysis(_ r: MealReviewResult) -> String {
         var parts: [String] = []
         if let low = r.lowestAfter, low < lowLimit {
             parts.append("hypo après le repas : \(number(low)) mg/dL")
         }
         if let error = r.peakError, let actual = r.actualPeak, let planned = r.plannedPeak {
-            let peak = "pic à \(number(actual)) au lieu de \(number(planned)) prévus"
+            let peak = "le pic réel est à \(number(actual)) pour \(number(planned)) dans la prévision du fantôme"
             if error > peakMargin {
-                if let entered = r.enteredCarbs, entered > r.plannedCarbs {
-                    parts.append("glucides sous-estimés (\(number(entered)) g saisis pour \(number(r.plannedCarbs)) g "
-                                 + "estimés) : " + peak)
-                } else {
-                    parts.append("pré-bolus trop faible : " + peak)
-                }
+                parts.append("pic plus haut que la prévision du fantôme : " + peak)
             } else if error < -peakMargin {
-                parts.append("doses plus fortes que nécessaire : " + peak)
+                parts.append("pic plus bas que la prévision du fantôme : " + peak)
             } else {
-                parts.append("prévision juste : pic à \(number(actual)) pour \(number(planned)) prévus")
+                parts.append("prévision du fantôme juste : " + peak)
             }
         } else {
             parts.append("pic impossible à comparer (glycémie ou prévision manquante)")
         }
         if let delay = r.startDelayMinutes, abs(delay) >= delayMargin {
             let minutes = SafeNumbers.text(abs(delay))
-            parts.append(delay > 0 ? "repas commencé \(minutes) min plus tard que prévu"
-                                   : "repas commencé \(minutes) min plus tôt que prévu")
+            parts.append(delay > 0 ? "repas commencé \(minutes) min plus tard que dans la prévision"
+                                   : "repas commencé \(minutes) min plus tôt que dans la prévision")
         }
         if r.enteredCarbs == nil {
             parts.append("aucun repas saisi")

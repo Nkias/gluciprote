@@ -10,9 +10,9 @@ tests et documentation.
 
 ## Avant de commencer
 
-- Pour une question ou une idée : ouvre une [Discussion](https://github.com/Nkias/gluciprot/discussions).
+- Pour une question ou une idée : ouvre une [Discussion](https://github.com/Nkias/gluciprote/discussions).
 - Pour un bug, un aliment, une demande de fonction ou un matériel : utilise les
-  [modèles de tickets](https://github.com/Nkias/gluciprot/issues/new/choose).
+  [modèles de tickets](https://github.com/Nkias/gluciprote/issues/new/choose).
 - Pour une faille : **n'ouvre pas de ticket**, suis [`SECURITY.md`](SECURITY.md).
 - Pour un gros changement, propose-le d'abord dans un ticket : cela t'évite un travail qui serait refusé.
 
@@ -31,7 +31,7 @@ tests et documentation.
 Voir le [README](README.md) pour l'installation. Pour travailler sur le code :
 
 ```
-git clone --recurse-submodules https://github.com/Nkias/gluciprot.git
+git clone --recurse-submodules https://github.com/Nkias/gluciprote.git
 cd gluciprot
 ./gluciprote/appliquer-patchs.sh
 

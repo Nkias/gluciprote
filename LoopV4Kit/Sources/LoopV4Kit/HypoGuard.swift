@@ -1,12 +1,12 @@
 import Foundation
 
-// Garde anti-hypo (demande de l'utilisateur du 15/11/2026) : logique pure, rien ici ne commande la pompe ni ne sonne.
+// Garde anti-hypo (demande de conception) : logique pure, rien ici ne commande la pompe ni ne sonne.
 // Garde-fou commun, au-dessus de tous les algorithmes : il ne fait qu'alerter et demander une COUPURE de basale.
 //
-// - glycémie sous 70 : alarme (son même en silencieux, flash, message), coupure 1 h (l'utilisateur, 15/11) ;
+// - glycémie sous 70 : alarme (son même en silencieux, flash, message), coupure 1 h (décision de conception) ;
 // - sous 100 en chute brutale (2 mg/dL par minute ou plus, soit 30 mg/dL en 15 min) : alarme, coupure 1 h ;
 // - à 95 ou moins en chute progressive (au moins 5 mg/dL perdus en 15 min, encore en baisse) : alarme, coupure 30 min ;
-// - à la fin d'une coupure, si la condition tient encore, on recoupe (décision de l'utilisateur : l'hypo est le danger) ;
+// - à la fin d'une coupure, si la condition tient encore, on recoupe (décision de conception : l'hypo est le danger) ;
 // - glycémie de plus de 15 min : aucune décision (le capteur ne dit plus rien de sûr).
 
 public enum HypoGuard {

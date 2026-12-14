@@ -104,11 +104,11 @@ final class FinalReviewFixTests: XCTestCase {
 
     // MARK: - I2 : tailles bornées
 
-    func testProposalLogKeepsAtMostTwoThousandEventsAndThirtyDays() throws {
+    func testProposalLogKeepsAtMostTwentyThousandEventsAndOneYear() throws {
         let url = directory.appendingPathComponent("temp-basal-proposals.json")
         let start = at(0, 0, day: 1)
-        // Ancien fichier trop long (120 jours gardés avant) : un événement de 31 jours, puis 2 050 récents.
-        var events = [ProposalEvent(date: start.addingTimeInterval(-31 * 86400), kind: .proposed,
+        // Ancien fichier trop long : un événement de 366 jours, puis 20 050 récents.
+        var events = [ProposalEvent(date: start.addingTimeInterval(-366 * 86400), kind: .proposed,
                                     proposal: proposal(0.4, at: start))]
         for i in 0..<(ProposalLog.maxEvents + 50) {
             let date = start.addingTimeInterval(Double(i) * 60)
@@ -123,8 +123,8 @@ final class FinalReviewFixTests: XCTestCase {
         XCTAssertEqual(ProposalLog(fileURL: url).events.count, ProposalLog.maxEvents)
         XCTAssertEqual(log.events.first?.date, start.addingTimeInterval(51 * 60))
         XCTAssertEqual(log.events.last?.date, last)
-        // 30 jours : un événement plus ancien que 30 jours avant le dernier ajout part.
-        let later = last.addingTimeInterval(31 * 86400)
+        // 365 jours : un événement plus ancien que 365 jours avant le dernier ajout part.
+        let later = last.addingTimeInterval(366 * 86400)
         log.append(.init(date: later, kind: .proposed, proposal: proposal(0.4, at: later)))
         XCTAssertEqual(log.events.map(\.date), [later])
     }

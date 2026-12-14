@@ -151,6 +151,20 @@ struct CareAgenda: Codable, Equatable {
     var caregivers: [Caregiver] = Caregiver.Role.fixed.map { Caregiver(role: $0) }
     var tests: [BloodTest] = []
 
+    /// Le rendez-vous passé le plus récent, tous soignants confondus (nil sans rendez-vous passé).
+    func lastAppointment(before now: Date) -> Date? {
+        caregivers.flatMap(\.appointments).filter { $0 < now }.max()
+    }
+
+    /// Période du rapport pour l'équipe médicale d'un rendez-vous : du rendez-vous précédent de ce soignant à celui-ci
+    /// (rendez-vous passé), ou à maintenant (rendez-vous à venir). Sans rendez-vous précédent : 3 mois avant la fin.
+    static func reportInterval(for appointment: Date, of caregiver: Caregiver, now: Date) -> DateInterval {
+        let end = min(appointment, now)
+        let previous = caregiver.appointments.filter { $0 < end }.max()
+        let start = previous ?? end.addingTimeInterval(-90 * 86_400)
+        return DateInterval(start: start, end: end)
+    }
+
     /// Une fiche par soignant de la liste, dans l'ordre fixe, même après une mise à jour qui en ajoute ;
     /// puis les soignants ajoutés par l'utilisateur, dans leur ordre d'ajout.
     mutating func normalize() {
@@ -324,6 +338,13 @@ struct CareAgendaView: View {
     @State private var editingCaregiver: Caregiver?
     @State private var editingTest: BloodTest?
     @State private var saveFailed = false
+    @State private var report: ReportRequest?
+
+    /// Rapport demandé depuis un rendez-vous : l'intervalle à couvrir.
+    private struct ReportRequest: Identifiable {
+        let id = UUID()
+        let interval: DateInterval
+    }
 
     var body: some View {
         NavigationStack {
@@ -345,6 +366,9 @@ struct CareAgendaView: View {
                     persist()
                 }
             }
+            .sheet(item: $report) { request in
+                NavigationStack { MedicalReportView(initialInterval: request.interval) }
+            }
             .sheet(item: $editingTest) { test in
                 BloodTestEditor(test: test, isNew: !agenda.tests.contains { $0.id == test.id }) { saved in
                     if let saved {
@@ -362,32 +386,47 @@ struct CareAgendaView: View {
         let now = Date.now
         Section {
             ForEach(agenda.caregivers) { caregiver in
-                Button {
-                    editingCaregiver = caregiver
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: caregiver.role.symbol).frame(width: 28).foregroundStyle(Theme.accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(caregiver.name.isEmpty ? caregiver.label : "\(caregiver.label) · \(caregiver.name)")
-                                .foregroundStyle(.primary)
-                            let upcoming = caregiver.upcoming(now: now)
-                            if !upcoming.isEmpty {
-                                // Tous les rendez-vous à venir, un par ligne.
-                                ForEach(upcoming, id: \.self) { appointment in
-                                    Text(appointment.formatted(date: .complete, time: .shortened))
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        editingCaregiver = caregiver
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: caregiver.role.symbol).frame(width: 28).foregroundStyle(Theme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(caregiver.name.isEmpty ? caregiver.label : "\(caregiver.label) · \(caregiver.name)")
+                                    .foregroundStyle(.primary)
+                                let upcoming = caregiver.upcoming(now: now)
+                                if !upcoming.isEmpty {
+                                    // Tous les rendez-vous à venir, un par ligne.
+                                    ForEach(upcoming, id: \.self) { appointment in
+                                        Text(appointment.formatted(date: .complete, time: .shortened))
+                                            .font(.caption)
+                                            .foregroundStyle(Theme.accent)
+                                    }
+                                } else if let last = caregiver.appointments.max() {
+                                    Text("Dernier : " + last.formatted(date: .complete, time: .shortened))
                                         .font(.caption)
-                                        .foregroundStyle(Theme.accent)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("Pas de rendez-vous noté").font(.caption).foregroundStyle(.secondary)
                                 }
-                            } else if let last = caregiver.appointments.max() {
-                                Text("Dernier : " + last.formatted(date: .complete, time: .shortened))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text("Pas de rendez-vous noté").font(.caption).foregroundStyle(.secondary)
                             }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    // Un bouton par rendez-vous : à venir, ou le dernier passé.
+                    let shown = caregiver.upcoming(now: now).isEmpty ? Array(caregiver.appointments.max().map { [$0] } ?? []) : caregiver.upcoming(now: now)
+                    ForEach(shown, id: \.self) { appointment in
+                        Button {
+                            report = ReportRequest(interval: CareAgenda.reportInterval(for: appointment, of: caregiver, now: now))
+                        } label: {
+                            Label(shown.count > 1 ? "Rapport pour l'équipe médicale · \(appointment.formatted(date: .abbreviated, time: .omitted))"
+                                                  : "Rapport pour l'équipe médicale", systemImage: "doc.text.magnifyingglass")
+                                .font(.footnote)
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(.leading, 40)
                     }
                 }
             }

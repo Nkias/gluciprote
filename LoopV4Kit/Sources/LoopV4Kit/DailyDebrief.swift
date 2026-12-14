@@ -17,7 +17,7 @@ public struct PeriodStats: Codable, Equatable, Sendable {
     public var highs: Int
     public var meanGlucose: Double?
     public var peak: Double?
-    /// Alertes « L'utilisateur mange-t-il ? ».
+    /// Alertes « l'utilisateur mange-t-il ? ».
     public var alerts: Int
     public var realUnits: Double
     public var ghostUnits: Double

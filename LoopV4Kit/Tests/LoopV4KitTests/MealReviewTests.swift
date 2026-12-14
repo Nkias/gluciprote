@@ -55,9 +55,8 @@ final class MealReviewTests: XCTestCase {
         XCTAssertEqual(r.checkpoints[0].actual ?? 0, 110, accuracy: 1e-9)
         XCTAssertEqual(r.checkpoints[0].error ?? 0, -30, accuracy: 1e-9)
         XCTAssertEqual(r.checkpoints[1].actual ?? 0, 177.5, accuracy: 1e-9)
-        XCTAssertTrue(r.analysis.contains("pic à 245 au lieu de 180 prévus"), r.analysis)
-        XCTAssertTrue(r.analysis.contains("65 g"), r.analysis)
-        XCTAssertTrue(r.analysis.contains("15 min"), r.analysis)
+        XCTAssertTrue(r.analysis.contains("le pic réel est à 245 pour 180 dans la prévision du fantôme"), r.analysis)
+        XCTAssertTrue(r.analysis.contains("15 min plus tard que dans la prévision"), r.analysis)
     }
 
     func testReviewWithoutEnteredMealUsesRiseStart() {
@@ -65,7 +64,7 @@ final class MealReviewTests: XCTestCase {
         XCTAssertNil(r.enteredCarbs)
         XCTAssertNil(r.carbError)
         XCTAssertEqual(r.actualStart, at(12, 45))
-        XCTAssertTrue(r.analysis.contains("pré-bolus trop faible : pic à 245 au lieu de 180 prévus"), r.analysis)
+        XCTAssertTrue(r.analysis.contains("pic plus haut que la prévision du fantôme : le pic réel est à 245 pour 180"), r.analysis)
     }
 
     func testReviewAccurateForecast() {
@@ -76,7 +75,7 @@ final class MealReviewTests: XCTestCase {
                                   enteredMeal: MealRecord(date: at(12, 30), carbs: 50, moment: .lunch),
                                   realDoses: [], ghostDoses: [])
         XCTAssertEqual(r.actualPeak ?? 0, 185, accuracy: 1e-9)
-        XCTAssertTrue(r.analysis.contains("prévision juste"), r.analysis)
+        XCTAssertTrue(r.analysis.contains("prévision du fantôme juste"), r.analysis)
     }
 
     func testReviewIgnoresNonFiniteGlucoseAndReportsLow() {
@@ -168,20 +167,22 @@ final class MealReviewTests: XCTestCase {
             .filter { $0.hasPrefix("ghost-inputs-") }.sorted()
     }
 
-    func testInputFilesRotateAndOlderThan14DaysDeleted() {
+    func testInputFilesRotateAndOlderThan365DaysDeleted() {
         let dir = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = GhostInputStore(directory: dir)
-        for back in [20, 15, 14, 1] { store.append(input(at(12, 15).addingTimeInterval(-Double(back) * 86400))) }
+        for back in [400, 366, 365, 1] { store.append(input(at(12, 15).addingTimeInterval(-Double(back) * 86400))) }
         store.append(input(at(12, 15)))
         store.append(input(at(12, 20)))
-        XCTAssertEqual(dayFiles(dir), ["ghost-inputs-2026-10-19.jsonl", "ghost-inputs-2026-10-19.meals.json",
+        JournalWriter.shared.flush()  // la compression se fait en différé
+        XCTAssertEqual(dayFiles(dir), ["ghost-inputs-2025-11-02.jsonl.lzfse", "ghost-inputs-2025-11-02.meals.json",
                                        "ghost-inputs-2026-11-01.jsonl", "ghost-inputs-2026-11-01.meals.json",
                                        "ghost-inputs-2026-11-02.jsonl", "ghost-inputs-2026-11-02.meals.json"])
         XCTAssertEqual(store.load().inputs.count, 4)
-        // Changement de jour suivant : le 19 octobre (J − 14 le 2 novembre) part le 3 novembre.
+        // Changement de jour suivant : le 2 novembre 2025 (J − 365 le 2 novembre 2026) part le 3 novembre.
         store.append(input(at(12, 15, day: 3)))
-        XCTAssertFalse(dayFiles(dir).contains { $0.hasPrefix("ghost-inputs-2026-10-19") })
+        JournalWriter.shared.flush()
+        XCTAssertFalse(dayFiles(dir).contains { $0.hasPrefix("ghost-inputs-2025-11-02") })
         XCTAssertEqual(dayFiles(dir).count, 6)
     }
 
@@ -232,5 +233,71 @@ final class MealReviewTests: XCTestCase {
         XCTAssertEqual(journal.decisions.count, 1)
         XCTAssertNil(journal.decisions[0].mealForecast)
         XCTAssertNil(journal.unreadableSince)
+    }
+
+    // MARK: - Prévision présentée comme une prévision (lot 11)
+
+    func testNotesNameHypothesesGapOriginAndDoses() {
+        let r = MealReview.review(forecast: forecast, actual: actual,
+                                  enteredMeal: MealRecord(date: at(12, 45), carbs: 92.5, moment: .lunch),
+                                  realDoses: [(at(12, 45), 14.7)], ghostDoses: [(at(13, 5), 1.7)])
+        let n = MealReview.notes(forecast: forecast, review: r, given: [PlannedDose(date: at(13, 5), units: 1.7)],
+                                 blockers: ["glycémie < 90"])
+        XCTAssertEqual(n.title, "Prévision du fantôme (avec 50 g et 4 U prévus)")
+        XCTAssertEqual(n.doses, "4 U prévues, 1,7 U données, bloquées par glycémie < 90")
+        let origin = n.gapOrigin ?? ""
+        XCTAssertTrue(origin.contains("glucides sous-estimés par le fantôme (50 g estimés pour 92,5 g mangés)"), origin)
+        XCTAssertTrue(origin.contains("doses bloquées (glycémie < 90)"), origin)
+        XCTAssertTrue(origin.contains("doses données après le début de la montée"), origin)
+        XCTAssertNil(n.hypo)
+    }
+
+    func testGapOriginFallsBackToWrongForecastAndNoGapWhenClose() {
+        let given = [PlannedDose(date: at(12, 15), units: 4)]
+        let r = MealReview.review(forecast: forecast, actual: actual,
+                                  enteredMeal: MealRecord(date: at(12, 30), carbs: 50, moment: .lunch),
+                                  realDoses: [], ghostDoses: [(at(12, 15), 4)])
+        let n = MealReview.notes(forecast: forecast, review: r, given: given, blockers: [])
+        XCTAssertEqual(n.gapOrigin, "Origine de l'écart : prévision du fantôme elle-même fausse.")
+        XCTAssertEqual(n.doses, "4 U prévues, 4 U données")
+        let flat = stride(from: 0.0, through: 300, by: 5).map {
+            GlucosePoint(date: at(12, 0).addingTimeInterval($0 * 60), mgdl: $0 == 75 ? 185 : 150)
+        }
+        let close = MealReview.review(forecast: forecast, actual: flat, enteredMeal: nil, realDoses: [], ghostDoses: [])
+        XCTAssertEqual(MealReview.notes(forecast: forecast, review: close, given: given, blockers: []).gapOrigin,
+                       "Écart faible : la prévision du fantôme était proche du réel.")
+    }
+
+    func testPredictedHypoIsFlaggedOnlyWhenForecastIncludesTheMeal() {
+        var f = forecast
+        f.expectedGlucose = [ExpectedGlucose(minutes: 60, mgdl: 120), ExpectedGlucose(minutes: 180, mgdl: 58)]
+        XCTAssertNil(MealReview.hypoText(f))
+        f.expectedIncludesMeal = true
+        XCTAssertEqual(MealReview.hypoText(f), "Le fantôme prévoyait une hypo : 58 mg/dL à +180 min.")
+    }
+
+    // MARK: - Repas de « Je mange » (lot 11)
+
+    func testAnnouncedMealIsAddedToInputMealsUnlessADetailedMealCoversIt() {
+        let je = AnnouncedMealEntry(date: at(20, 13, day: 8), type: .usual, carbs: 65.7, totalUnits: 12,
+                                    proposedFirst: 6, sentFirst: 6)
+        let neverSent = AnnouncedMealEntry(date: at(8, 0, day: 8), type: .usual, carbs: 40, totalUnits: 5,
+                                           proposedFirst: 3)
+        let merged = GhostAnnouncedMeals.merge([], announced: [je, neverSent], timeZone: paris)
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].date, at(20, 13, day: 8))
+        XCTAssertEqual(merged[0].carbs, 65.7, accuracy: 1e-9)
+        XCTAssertEqual(merged[0].moment, .dinner)
+        XCTAssertTrue(GhostAnnouncedMeals.isAnnounced(merged[0]))
+        let detailed = MealRecord(date: at(20, 30, day: 8), carbs: 80, moment: .dinner, id: "x")
+        XCTAssertEqual(GhostAnnouncedMeals.merge([detailed], announced: [je], timeZone: paris), [detailed])
+        // GhostInput.meals : les entrées d'un jour reçoivent le « Je mange ».
+        let withMeal = GhostInputStore.withMeals([input(at(20, 20, day: 8))], meals: [], announced: [je])
+        XCTAssertEqual(withMeal.first?.meals.map(\.carbs), [65.7])
+    }
+
+    func testAnnouncedMealRowText() {
+        let meal = MealRecord(date: at(20, 13, day: 8), carbs: 65.7, moment: .dinner, id: "jemange-1")
+        XCTAssertEqual(GhostAnnouncedMeals.rowText(meal, time: "20:13"), "Je mange à 20:13, environ 65,7 g estimés")
     }
 }

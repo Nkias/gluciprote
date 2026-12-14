@@ -100,7 +100,7 @@ final class DailyDebriefTests: XCTestCase {
         // Rapport complet.
         XCTAssertTrue(request.user.contains("Temps dans la cible"), request.user)
         XCTAssertTrue(request.user.contains("7 derniers jours"))
-        XCTAssertTrue(request.user.contains("pic à 245 au lieu de 180 prévus"))
+        XCTAssertTrue(request.user.contains("le pic réel est à 245 pour 180 dans la prévision du fantôme"))
         XCTAssertTrue(request.user.contains("Repas : 1,5 U"), "décisions et raisons")
         XCTAssertTrue(request.user.contains("preBolusShare"))
         XCTAssertTrue(request.user.contains("0,1 – 0,4"), "bornes")

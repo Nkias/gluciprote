@@ -57,6 +57,18 @@ public enum MealChangeRequest: Equatable, Sendable {
 }
 
 extension ExpectedMealInfo {
+    /// Heure du repas dans le fuseau local, par exemple « 12 h 45 ».
+    static func timeText(_ date: Date, calendar: Calendar = .current) -> String {
+        let components = calendar.dateComponents([.hour, .minute], from: date)
+        return "\(components.hour ?? 0) h \(String(format: "%02d", components.minute ?? 0))"
+    }
+
+    /// Libellé du repère ; un repas sauté ne figure pas sur le graphique.
+    func markerLabel(calendar: Calendar = .current) -> String? {
+        guard !skipped else { return nil }
+        return "\(mealMoment.label) \(deferred ? "différé à" : "prévu") \(Self.timeText(start, calendar: calendar))"
+    }
+
     var mealMoment: MealMoment {
         switch moment {
         case .breakfast: .breakfast
@@ -66,17 +78,16 @@ extension ExpectedMealInfo {
     }
 }
 
-/// Graphe de l'écran Principal : passé réel du capteur (3, 6, 12 ou 24 h) puis 4 h de prévision, avec les repas
+/// Graphe de l'écran Principal : passé réel du capteur (3, 6, 12 ou 24 h) puis 3 h de prévision, avec les repas
 /// attendus. Calcul pur ; rien n'est proposé ni envoyé ici.
 enum GlucoseTimeline {
     static let pastChoices = [3, 6, 12, 24]
-    static let defaultPastHours = 6
-    static let forecastHours = 4.0
+    static let defaultPastHours = ForecastWindow.pastHours
 
     struct Data {
         /// Mesures du capteur, dans l'unité affichée.
         var past: [GlucoseForecast.Point]
-        /// Prévision de l'algorithme qui pilote, coupée à 4 h : sans les repas attendus.
+        /// Prévision de l'algorithme qui pilote, coupée à 3 h : sans les repas attendus.
         var forecast: [GlucoseForecast.Point]
         /// La même avec l'effet des repas attendus et de leurs doses à venir ; nil sans repas attendu.
         var withMeals: [GlucoseForecast.Point]?
@@ -91,7 +102,7 @@ enum GlucoseTimeline {
                      settings: Settings, pastHours: Int, now: Date) -> Data {
         let hours = pastChoices.contains(pastHours) ? pastHours : defaultPastHours
         let start = now.addingTimeInterval(-Double(hours) * 3600)
-        let end = now.addingTimeInterval(forecastHours * 3600)
+        let end = now.addingTimeInterval(Double(ForecastWindow.futureHours) * 3600)
         let unit = settings.glucoseUnit
         let past = readings.filter { $0.source.isSensor && $0.date >= start && $0.date <= now && $0.mgdl.isFinite }
             .sorted { $0.date < $1.date }
@@ -196,7 +207,7 @@ struct GlucoseTimelineSection: View {
     var body: some View {
         let data = GlucoseTimeline.make(readings: readings, forecast: points, meals: meals, settings: settings,
                                         pastHours: pastHours, now: now)
-        let time = { (d: Date) in d.formatted(date: .omitted, time: .shortened) }
+        let time = { (d: Date) in ExpectedMealInfo.timeText(d) }
         Section {
             Picker("Passé affiché", selection: $pastHours) {
                 ForEach(GlucoseTimeline.pastChoices, id: \.self) { Text("\($0) h").tag($0) }
@@ -218,7 +229,7 @@ struct GlucoseTimelineSection: View {
                 ContentUnavailableView("Pas de mesure du capteur", systemImage: "chart.line.uptrend.xyaxis",
                                        description: Text("Aucune mesure sur les \(pastHours) dernières heures."))
             } else {
-                chart(data, time: time).frame(height: 230)
+                chart(data).frame(height: 230)
                 legend(data)
                 if data.forecast.isEmpty {
                     Text("Pas de prévision : il faut une mesure du capteur de moins de 20 min.")
@@ -236,7 +247,7 @@ struct GlucoseTimelineSection: View {
                 }
             }
         } header: {
-            Text("Pilote Loop · \(pilotLabel) · passé \(pastHours) h + prévision 4 h")
+            Text("Pilote Loop · \(pilotLabel) · passé \(pastHours) h + prévision \(ForecastWindow.futureHours) h")
         } footer: {
             Text(footer(data))
         }
@@ -303,7 +314,7 @@ struct GlucoseTimelineSection: View {
         }
     }
 
-    private func chart(_ data: GlucoseTimeline.Data, time: @escaping (Date) -> String) -> some View {
+    private func chart(_ data: GlucoseTimeline.Data) -> some View {
         // Graduations lisibles quelle que soit la durée : 7 à 8 repères au plus.
         let stride = pastHours <= 3 ? 1 : pastHours <= 6 ? 2 : pastHours <= 12 ? 4 : 6
         return Chart {
@@ -319,8 +330,17 @@ struct GlucoseTimelineSection: View {
                 RuleMark(x: .value("Repas", meal.start))
                     .foregroundStyle(Theme.carbs.opacity(0.7))
                     .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
-                    .annotation(position: .top, alignment: .center, spacing: 2) {
-                        Text("\(meal.mealMoment.emoji) \(time(meal.start))").font(.caption2)
+                    .annotation(position: .top, alignment: .center, spacing: 2,
+                                overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
+                        if let label = meal.markerLabel() {
+                            Text("\(meal.mealMoment.emoji) \(label)")
+                                .font(.caption2)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .padding(3)
+                                .background(.background, in: RoundedRectangle(cornerRadius: 4))
+                        }
                     }
             }
             ForEach(data.past) { point in

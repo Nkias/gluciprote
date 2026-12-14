@@ -229,7 +229,7 @@ private struct GlucoseTrend: View {
         } footer: {
             Text(period.isDaily
                  ? "Une valeur par jour. Les courbes n'ont pas la même unité : lis la glycémie sur l'échelle de gauche, l'insuline (bolus et basale du jour) sur celle de droite. Insuline : \(insulinLegend). Les flèches reculent d'une période entière ; « Jusqu'au » choisit le dernier jour."
-                 : "Les courbes n'ont pas la même unité : lis la glycémie sur l'échelle de gauche et l'insuline active sur celle de droite ; la basale et les glucides ont leur propre hauteur. Insuline : \(insulinLegend). Les flèches reculent d'une période entière ; la date choisit le dernier jour.")
+                 : "Les courbes n'ont pas la même unité : lis la glycémie sur l'échelle de gauche et l'insuline active sur celle de droite ; les glucides ont leur propre hauteur, la basale sa bande sous le zéro. Touche le graphique pour lire les valeurs. Insuline : \(insulinLegend). Les flèches reculent d'une période entière ; la date choisit le dernier jour.")
         }
     }
 
@@ -256,6 +256,9 @@ private struct GlucoseTrend: View {
             data.boluses = boluses.map { TrendOverlayData.Sample(date: $0.start, value: $0.units) }
             data.basal = TrendOverlayData.basalSteps(basals.map { (start: $0.start, end: $0.end, unitsPerHour: $0.unitsPerHour) },
                                                      interval: interval)
+            data.basalBlocks = TrendOverlayData.basalBlocks(
+                basals.map { (start: $0.start, end: $0.end, unitsPerHour: $0.unitsPerHour, netUnits: $0.netUnits) },
+                interval: interval)
             data.carbs = meals.map { TrendOverlayData.Sample(date: $0.date, value: $0.carbs) }
         }
         return data
@@ -434,7 +437,7 @@ private struct CaloriesTrend: View {
     }
 
     var body: some View {
-        let goal = store.settings.energyNeeds?.goal
+        let goal = NutritionGoals.calorieGoal(store.settings, now: .now)
         let meals = meals
         let entries = momentKcals(meals)
         // Chiffres et graphe de la carte : affichés ici, et repris tels quels par l'export.

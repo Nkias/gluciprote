@@ -217,7 +217,7 @@ enum ReviewRules {
         case .carbs:
             return aroundGoal(settings.carbGoal)
         case .kcal:
-            return aroundGoal(settings.energyNeeds?.goal ?? 0)
+            return aroundGoal(NutritionGoals.calorieGoal(settings, now: .now) ?? 0)
         case .protein:
             return aroundGoal(settings.proteinGoal)
         case .salt:

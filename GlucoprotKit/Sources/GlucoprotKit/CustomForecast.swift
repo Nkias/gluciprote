@@ -169,7 +169,7 @@ public enum CustomForecast {
         let doses = doses.filter { start - $0.date < window }
         let sorted = history.filter { $0.date <= start }.sorted { $0.date < $1.date }
         let e0 = effect(meals: meals, doses: doses, at: start, curve: curve)
-        // `horizon` : 240 min d'ordinaire, 360 min pour l'écran Prévision quand cet algorithme pilote Loop.
+        // `horizon` : 240 min d'ordinaire ; les écrans de prévision n'affichent que la fenêtre de 3 h (`ForecastWindow`).
         let points = (0...(max(horizon, alertMinutes) / 5)).map { k -> Double in
             let t = start + Double(k) * step
             let value = g0 + effect(meals: meals, doses: doses, at: t, curve: curve) - e0 + drift * Double(k) * 5

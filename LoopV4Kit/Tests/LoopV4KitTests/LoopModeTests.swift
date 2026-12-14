@@ -63,13 +63,37 @@ final class LoopModeTests: XCTestCase {
         XCTAssertEqual(PumpPilotStore(defaults: defaults).pilot, .pdm)
     }
 
+    /// v98 : la date de début du pilotage par Gluciprote est prise au passage PDM vers Gluciprote, pas déplacée
+    /// ensuite, effacée au retour au PDM ; pompe déjà pilotée avant la v98 : premier relevé, une seule fois.
+    func testGluciproteSinceIsRecordedAtSwitch() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let store = PumpPilotStore(defaults: defaults)
+        XCTAssertNil(store.gluciproteSince(now: t0), "le PDM pilote : pas de date")
+        store.set(.loop, now: t0)
+        XCTAssertEqual(store.gluciproteSince(now: t0 + 500), t0)
+        store.set(.loop, now: t0 + 1000)
+        XCTAssertEqual(store.gluciproteSince(now: t0 + 2000), t0, "ré-enregistrer Gluciprote ne déplace pas la date")
+        store.set(.pdm, now: t0 + 3000)
+        XCTAssertNil(store.gluciproteSince(now: t0 + 3500))
+        store.set(.loop, now: t0 + 4000)
+        XCTAssertEqual(store.gluciproteSince(now: t0 + 5000), t0 + 4000, "nouveau passage : nouvelle date")
+    }
+
+    func testGluciproteSinceFallsBackToFirstReadingForLegacyInstall() {
+        defaults.set(PumpPilot.loop.rawValue, forKey: PumpPilotStore.key)   // pilotée par Gluciprote avant la v98
+        let t0 = Date(timeIntervalSince1970: 2_000_000)
+        let store = PumpPilotStore(defaults: defaults)
+        XCTAssertEqual(store.gluciproteSince(now: t0), t0)
+        XCTAssertEqual(store.gluciproteSince(now: t0 + 9999), t0, "relevé une seule fois")
+    }
+
     func testPumpPilotIsPersistedAndWritesOnlyItsKey() {
         let before = Set(defaults.dictionaryRepresentation().keys)
         PumpPilotStore(defaults: defaults).set(.loop)
         XCTAssertEqual(PumpPilotStore(defaults: defaults).pilot, .loop, "relu par un autre lecteur")
         XCTAssertFalse(PumpPilotStore(defaults: defaults).pilotedByPDM)
         XCTAssertEqual(Set(defaults.dictionaryRepresentation().keys).subtracting(before),
-                       [PumpPilotStore.key, PumpPilotStore.changedAtKey])
+                       [PumpPilotStore.key, PumpPilotStore.changedAtKey, PumpPilotStore.gluciproteSinceKey])
         PumpPilotStore(defaults: defaults).set(.pdm)
         XCTAssertTrue(PumpPilotStore(defaults: defaults).pilotedByPDM)
     }

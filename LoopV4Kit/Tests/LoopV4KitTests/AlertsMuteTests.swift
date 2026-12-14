@@ -45,6 +45,22 @@ final class AlertsMuteTests: XCTestCase {
         XCTAssertNil(s.mutedUntil(now: now.addingTimeInterval(3601)))
     }
 
+    func testLoopNotRunningOneHourAndTwoHoursPassMute() {
+        let s = store()
+        let now = date(4, 22)
+        s.mute(.fourHours, now: now, calendar: calendar)
+        XCTAssertTrue(s.shouldDeliver(identifier: "loopNotRunning3600.0", fireDate: now.addingTimeInterval(3600), now: now))
+        XCTAssertTrue(s.shouldDeliver(identifier: "loopNotRunning7200.0", fireDate: now.addingTimeInterval(7200), now: now))
+    }
+
+    func testLoopNotRunningTwentyAndFortyStayMuted() {
+        let s = store()
+        let now = date(4, 22)
+        s.mute(.fourHours, now: now, calendar: calendar)
+        XCTAssertFalse(s.shouldDeliver(identifier: "loopNotRunning1200.0", fireDate: now.addingTimeInterval(1200), now: now))
+        XCTAssertFalse(s.shouldDeliver(identifier: "loopNotRunning2400.0", fireDate: now.addingTimeInterval(2400), now: now))
+    }
+
     func testUnmute() {
         let s = store()
         s.mute(.untilReactivated, now: date(4, 22))

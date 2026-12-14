@@ -186,6 +186,15 @@ final class GhostEngineTests: XCTestCase {
         XCTAssertEqual(cache.computations, 3)
     }
 
+    /// « Je mange » (05/12/2026) : mêmes habitudes que le moteur, lues sans le modifier.
+    func testMealHabitsMatchEngineHabits() {
+        let i = input(at(12, 20))
+        let expected = MealHabits.habits(meals: i.meals, glucose: i.glucose, now: i.date, timeZone: i.timeZone,
+                                         settings: .default)
+        XCTAssertFalse(expected.isEmpty)
+        XCTAssertEqual(GhostEngine.mealHabits(for: i), expected)
+    }
+
     // MARK: - Journal
 
     func testJournalRoundTrip() {
@@ -249,20 +258,24 @@ final class GhostEngineTests: XCTestCase {
         XCTAssertEqual(GhostEngine.decide(input(at(12, 15)), journal: later).mealUnits, 1.5, accuracy: 1e-9)
     }
 
-    func testRetention120DaysAndOldDaysSummarized() throws {
+    func testRetention365DaysAndOldDaysSummarized() throws {
         let journal = GhostJournal(fileURL: fileURL)
         let now = at(12, 0)
-        let old = now.addingTimeInterval(-119 * 86400)
-        journal.append(decision(now.addingTimeInterval(-121 * 86400), correction: 1), now: now, timeZone: paris)
+        let old = now.addingTimeInterval(-366 * 86400)
+        let gone = now.addingTimeInterval(-500 * 86400)
+        journal.append(decision(gone, correction: 1), now: gone, timeZone: paris)
         let lunch = MealRecord(date: old.addingTimeInterval(-1800), carbs: 40, moment: .lunch, id: "a")
         var withGlucose = decision(old, correction: 0.5, real: 2, locks: [.lowGlucose],
                                    detected: DetectedMeal(start: old, estimatedCarbs: 30, insufficientHistory: false,
                                                           knownMeals: 40),
                                    entered: [lunch])
         withGlucose.glucose = 65
-        journal.append(withGlucose, now: now, timeZone: paris)
+        journal.append(withGlucose, now: old, timeZone: paris)
+        // Trois jours après : le jour de `old` passe dans son fichier d'archive (comme un jour ordinaire).
+        let next = old.addingTimeInterval(3 * 86400)
+        journal.append(decision(next, correction: 0.1), now: next, timeZone: paris)
         journal.append(decision(now, meal: 1), now: now, timeZone: paris)
-        // Fichier vivant : aujourd'hui seulement ; le jour de plus de 30 jours est résumé, celui de plus de 120 jours
+        // Fichier vivant : aujourd'hui seulement ; le jour de plus de 365 jours est résumé, celui de plus de 400 jours
         // a disparu.
         XCTAssertEqual(journal.decisions.map(\.date), [now])
         XCTAssertEqual(GhostJournal(fileURL: fileURL).decisions.count, 1)
@@ -277,7 +290,7 @@ final class GhostEngineTests: XCTestCase {
         XCTAssertEqual(s.enteredMeals, [lunch])
         XCTAssertEqual(s.detections.count, 1)
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        XCTAssertFalse(names.contains { $0.hasPrefix("ghost-decisions-") }, "\(names)")
+        XCTAssertFalse(names.contains { $0.hasPrefix("ghost-decisions-" + GhostInputStore.dayName(old, timeZone: paris)) }, "\(names)")
         // La comparaison du jour résumé vient du résumé.
         let c = journal.comparison(on: old, timeZone: paris)
         XCTAssertEqual(c.mealsEntered, 1)

@@ -257,7 +257,7 @@ struct PreparedMealBanner: View {
                     }
                 } else {
                     Button {
-                        navigation.tab = .prepare
+                        navigation.open(.prepare)
                     } label: {
                         HStack {
                             Label("\(drafts.count) repas préparés", systemImage: "list.bullet.clipboard")

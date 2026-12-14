@@ -10,6 +10,8 @@ import Foundation
 public struct InsulinLogEntry: Codable, Equatable, Sendable, Identifiable {
     public enum Kind: String, Codable, Sendable {
         case bolus, tempBasal, suspend
+        /// Dose ajoutée ou retirée d'après la pompe (v98) : `units` porte la différence, signée.
+        case pumpCorrection
     }
 
     /// Identifiant de la dose dans Loop (stable d'une lecture à l'autre).
@@ -30,9 +32,21 @@ public struct InsulinLogEntry: Codable, Equatable, Sendable, Identifiable {
     public var removedFromLoop: Date?
     /// Envoyée par Loop au simulateur de pompe : rien n'a été injecté (nil : non).
     public var simulator: Bool?
+    /// Bolus programmé sur le PDM ou sur la pompe elle-même : injecté par la pompe, donc de l'insuline réelle même si
+    /// Loop l'a noté « déclaré » (nil : non, ou journal d'avant la v98). Jamais retiré des calculs (v98).
+    public var pumpProgrammed: Bool?
+    /// Ce que la pompe en dit (v98, tâche 23) : confirmé par un enregistrement concordant, ou écart ; nil si la
+    /// vérification n'a rien vu (ou journal d'avant la v98).
+    public var pump: PumpDoseCheck?
+    /// Ligne de correction annulée (« Annuler la correction ») : la ligne reste, marquée.
+    public var correctionUndone: Bool?
 
     public init(id: String, date: Date, end: Date? = nil, kind: Kind, units: Double? = nil, rate: Double? = nil,
-                declared: Bool, automatic: Bool = false, removedFromLoop: Date? = nil, simulator: Bool? = nil) {
+                declared: Bool, automatic: Bool = false, removedFromLoop: Date? = nil, simulator: Bool? = nil,
+                pumpProgrammed: Bool? = nil, pump: PumpDoseCheck? = nil, correctionUndone: Bool? = nil) {
+        self.pump = pump
+        self.correctionUndone = correctionUndone
+        self.pumpProgrammed = pumpProgrammed
         self.id = id
         self.date = date
         self.end = end
@@ -50,6 +64,7 @@ public struct InsulinLogEntry: Codable, Equatable, Sendable, Identifiable {
 
     /// « Déclaré » (fait au PDM ou au stylo), « Simulateur (rien d'injecté) », « Loop (auto) » ou « Envoyé par Loop ».
     public var origin: String {
+        if kind == .pumpCorrection { return "Corrigée d'après la pompe" }
         if declared { return "Déclaré" }
         if simulator == true { return "Simulateur (rien d'injecté)" }
         return automatic ? "Loop (auto)" : "Envoyé par Loop"
@@ -64,8 +79,17 @@ public struct InsulinLogEntry: Codable, Equatable, Sendable, Identifiable {
             return "Basale temporaire \(rate.map(LoopActions.number) ?? "?") U/h" + lengthText
         case .suspend:
             return "Basale coupée" + lengthText
+        case .pumpCorrection:
+            // « Corrigée d'après la pompe : +1,5 U » ou « −1,5 U » (vrai signe moins) ; « (annulée) » si annulée.
+            let value = units ?? 0
+            let sign = value < 0 ? "\u{2212}" : "+"
+            return "Corrigée d'après la pompe : \(sign)\(LoopActions.number(abs(value))) U"
+                + (correctionUndone == true || removedFromLoop != nil ? " (annulée)" : "")
         }
     }
+
+    /// Marque de la ligne dans l'onglet Log : « confirmé par la pompe » ou « écart » ; nil si la pompe n'a rien dit.
+    public var pumpMark: String? { pump.map { $0.confirmed ? "confirmé par la pompe" : "écart" } }
 
     private var lengthText: String {
         guard let end, end > date else { return "" }
@@ -73,95 +97,182 @@ public struct InsulinLogEntry: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// Fichier du journal de l'insuline (`<App Group>/Library/Application Support/LoopV4/insulin-log.json`) et état de
-/// l'export. Écrit par Loop (file réelle du fantôme) et par l'onglet Log (export, suppression) : accès sous verrou.
+/// Ce que la pompe a enregistré pour une dose de Loop (v98, vérification de la pompe).
+public struct PumpDoseCheck: Codable, Equatable, Sendable {
+    /// Un enregistrement de la pompe concorde avec la dose de Loop (écart sous 0,1 U).
+    public var confirmed: Bool
+    /// Programmé et délivré selon la pompe (U).
+    public var programmed: Double?
+    public var delivered: Double?
+    /// Ce que Loop comptait avant correction (jamais la valeur réécrite).
+    public var loopUnits: Double?
+    /// Écart relevé (`PumpCheckDiscrepancy.id`), s'il y en a un.
+    public var discrepancyID: String?
+
+    public init(confirmed: Bool, programmed: Double? = nil, delivered: Double? = nil, loopUnits: Double? = nil,
+                discrepancyID: String? = nil) {
+        self.confirmed = confirmed
+        self.programmed = programmed
+        self.delivered = delivered
+        self.loopUnits = loopUnits
+        self.discrepancyID = discrepancyID
+    }
+}
+
+/// Une ligne du journal de l'insuline : la dose telle qu'elle est après cette écriture. « add » la première fois,
+/// « edit » à chaque modification (même `id`) ; la dernière ligne d'un `id` fait foi. Rien n'est réécrit.
+struct InsulinLogLine: Codable, Equatable {
+    var op: String
+    var entry: InsulinLogEntry
+}
+
+/// Journal de l'insuline en fichiers par jour (`<App Group>/Library/Application Support/LoopV4/insulin-log/
+/// insulin-AAAA-MM-JJ.jsonl`, v98) et état de l'export (`insulin-export.json`). Écrit par Loop (file réelle du
+/// fantôme) et par l'onglet Log (export, suppression) : accès sous verrou. La boucle ne touche que les 14 derniers
+/// jours (`recent(days:)`, `merge`), gardés en mémoire ; l'écran et l'export relisent tout à la demande (`entries`).
+/// L'ancien fichier unique `insulin-log.json` est découpé à la première ouverture, puis gardé en `.ancien`
+/// seulement après une relecture complète égale.
 public final class InsulinLog: @unchecked Sendable {
     /// Posté (file quelconque) quand le journal change : l'écran principal relit basale et dernier bolus.
     public static let didChange = Notification.Name("InsulinLog.didChange")
     public static let shared = InsulinLog(fileURL: GhostJournal.journalURL.deletingLastPathComponent()
         .appendingPathComponent("insulin-log.json"), actions: .shared)
 
+    /// Format de l'ancien fichier unique.
     struct FileContent: Codable {
         var entries: [InsulinLogEntry]
         /// Tout ce qui date d'avant (ou de) ce moment a été exporté au moins une fois.
         var exportedThrough: Date?
     }
 
+    private struct ExportState: Codable {
+        var exportedThrough: Date?
+    }
+
+    /// Ancien fichier unique (`insulin-log.json`) ; nil : en mémoire seulement (tests).
     public let fileURL: URL?
     private let actions: LoopActionLog
     private let lock = NSLock()
-    private var cache: FileContent?
+    private let journal: DailyJournal<InsulinLogLine>?
+    private var prepared = false
+    private var cache: [String: InsulinLogEntry] = [:]
+    private var cacheFrom: Date?
+    private var exported: Date?
     private var saveError: Error?
+    /// Tests : la migration écrit une ligne en moins, la vérification doit l'attraper.
+    var dropLineInMigrationForTests = false
 
-    /// Dernière erreur d'écriture (journal de Loop).
-    public var lastSaveError: Error? { lock.withLock { saveError } }
+    /// Dernière erreur d'écriture (journal de Loop), y compris celle d'une écriture faite après coup.
+    public var lastSaveError: Error? {
+        lock.withLock {
+            if let saveError { return saveError }
+            return JournalWriter.lastWriteError.map { WriteFailure(text: $0) }
+        }
+    }
 
-    /// `fileURL` nil : en mémoire seulement (tests).
+    struct WriteFailure: Error, CustomStringConvertible {
+        let text: String
+        var description: String { "Écriture du journal en échec : \(text)" }
+    }
+
+    /// `fileURL` nil : en mémoire seulement (tests). Sinon les fichiers de jour sont dans le dossier du même nom
+    /// que `fileURL`, sans extension.
     public init(fileURL: URL?, actions: LoopActionLog) {
         self.fileURL = fileURL
         self.actions = actions
+        journal = fileURL.map {
+            DailyJournal(directory: $0.deletingPathExtension(), prefix: "insulin", retentionDays: nil)
+        }
+        if fileURL == nil { prepared = true; cacheFrom = .distantPast }
     }
 
-    /// Doses du journal, de la plus ancienne à la plus récente.
+    private var exportURL: URL? { journal?.directory.appendingPathComponent("insulin-export.json") }
+
+    /// Doses du journal, de la plus ancienne à la plus récente (lecture complète, à la demande : écran et export).
     public var entries: [InsulinLogEntry] {
-        lock.withLock { load().entries }.sorted { $0.date < $1.date }
+        lock.withLock {
+            guard prepare() else { return [] }
+            return allEntries().sorted { $0.date < $1.date }
+        }
+    }
+
+    /// Doses des `days` derniers jours avant `now` : ce que lit la boucle (jamais plus de quelques centaines de Ko).
+    public func recent(days: Double, now: Date = Date()) -> [InsulinLogEntry] {
+        let from = now.addingTimeInterval(-days * 86400)
+        return lock.withLock {
+            guard prepare() else { return [] }
+            ensureLoaded(from: from)
+            return cache.values.filter { $0.date >= from }.sorted { $0.date < $1.date }
+        }
     }
 
     public var exportedThrough: Date? {
-        lock.withLock { load().exportedThrough }
+        lock.withLock {
+            guard prepare() else { return nil }
+            return exported
+        }
     }
 
-    /// Dernier bolus réel (pas effacé de Loop) à `now` ou avant.
+    /// Dernier bolus réel (pas effacé de Loop) à `now` ou avant : les 14 derniers jours, puis tout le journal.
     public func lastBolus(before now: Date) -> InsulinLogEntry? {
-        entries.last { $0.kind == .bolus && $0.injected && $0.date <= now }
+        let match: (InsulinLogEntry) -> Bool = { $0.kind == .bolus && $0.injected && $0.date <= now }
+        if let found = recent(days: 14, now: now).last(where: match) { return found }
+        return entries.last(where: match)
     }
 
     /// Basale temporaire ou coupure réelle en cours à `now`.
     public func runningBasal(at now: Date) -> InsulinLogEntry? {
-        entries.last { $0.kind != .bolus && $0.injected && $0.date <= now && ($0.end ?? .distantFuture) > now }
+        recent(days: 14, now: now).last { $0.kind != .bolus && $0.injected && $0.date <= now && ($0.end ?? .distantFuture) > now }
     }
 
     /// Doses lues dans Loop sur [`windowStart`, `now`] : ajoutées ou mises à jour (fin d'une basale qui change).
     /// Une dose du journal dans cette fenêtre que Loop n'a plus est marquée « effacée dans Loop », jamais retirée ;
-    /// si elle revient, la marque tombe. Renvoie vrai si le journal a changé.
+    /// si elle revient, la marque tombe. Renvoie vrai si le journal a changé. Chaque changement est une ligne
+    /// ajoutée, écrite après coup par la file des journaux.
     @discardableResult
     public func merge(_ doses: [InsulinLogEntry], windowStart: Date, now: Date) -> Bool {
         let changed: Bool = lock.withLock {
-            var content = load()
-            var byID = Dictionary(content.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            guard prepare() else { return false }
+            let oldest = ([windowStart] + doses.map(\.date)).min() ?? windowStart
+            ensureLoaded(from: min(oldest, now.addingTimeInterval(-14 * 86400)))
             var changed = false
+            var exportChanged = false
             let seen = Set(doses.map(\.id))
             for dose in doses {
                 var updated = dose
-                if let existing = byID[dose.id] {
+                if let existing = cache[dose.id] {
                     // Dose coupée au début de la fenêtre de lecture : son vrai début est celui déjà noté.
                     updated.date = min(existing.date, dose.date)
                     // Origine figée à la première recopie : elle ne change jamais après coup, sauf la marque
                     // « simulateur », qui ne peut qu'apparaître (rien d'injecté).
                     updated.declared = existing.declared
                     updated.automatic = existing.automatic
+                    updated.pumpProgrammed = existing.pumpProgrammed
                     updated.simulator = existing.simulator == true || dose.simulator == true ? true : nil
                     updated.removedFromLoop = nil
                     if updated == existing { continue }
                 }
-                byID[dose.id] = updated
+                write(updated, isNew: cache[dose.id] == nil, now: now)
+                cache[dose.id] = updated
                 changed = true
                 // Dose nouvelle ou changée, datée d'avant le dernier export (bolus noté en retard) : elle n'y est pas,
                 // la date couverte recule pour qu'elle ne puisse pas être supprimée sans un nouvel export.
-                if let exported = content.exportedThrough, updated.date <= exported {
-                    content.exportedThrough = updated.date.addingTimeInterval(-1)
+                if let through = exported, updated.date <= through {
+                    exported = updated.date.addingTimeInterval(-1)
+                    exportChanged = true
                 }
             }
             // Une minute de marge au début de la fenêtre : une dose à cheval peut y être coupée ou absente.
-            for (id, entry) in byID where !seen.contains(id) && entry.removedFromLoop == nil
+            for (id, entry) in cache where !seen.contains(id) && entry.removedFromLoop == nil
                 && entry.date >= windowStart.addingTimeInterval(60) && entry.date <= now {
-                byID[id]?.removedFromLoop = now
+                var marked = entry
+                marked.removedFromLoop = now
+                write(marked, isNew: false, now: now)
+                cache[id] = marked
                 changed = true
             }
-            guard changed else { return false }
-            content.entries = byID.values.sorted { $0.date < $1.date }
-            save(content)
-            return true
+            if exportChanged { saveExport() }
+            return changed
         }
         if changed { NotificationCenter.default.post(name: Self.didChange, object: self) }
         return changed
@@ -170,9 +281,9 @@ public final class InsulinLog: @unchecked Sendable {
     /// Export terminé (fichier partagé ou enregistré) : tout jusqu'à `through` est couvert.
     public func markExported(through: Date) {
         lock.withLock {
-            var content = load()
-            content.exportedThrough = max(content.exportedThrough ?? .distantPast, through)
-            save(content)
+            guard prepare() else { return }
+            exported = max(exported ?? .distantPast, through)
+            saveExport()
         }
     }
 
@@ -182,58 +293,136 @@ public final class InsulinLog: @unchecked Sendable {
     }
 
     /// Supprime doses et actions d'avant `cutoff`, seulement si un export les couvre. Renvoie le nombre de lignes
-    /// retirées.
+    /// retirées (doses, pas leurs lignes de modification).
     public func purge(before cutoff: Date) throws -> Int {
         let removed: Int = try lock.withLock {
-            var content = load()
-            guard let exported = content.exportedThrough, cutoff <= exported else { throw PurgeError.notExported }
-            let kept = content.entries.filter { $0.date >= cutoff }
-            let count = content.entries.count - kept.count
-            if count > 0 {
-                content.entries = kept
-                save(content)
+            guard prepare() else { throw PurgeError.notExported }
+            guard let through = exported, cutoff <= through else { throw PurgeError.notExported }
+            let old = Set(allEntries().filter { $0.date < cutoff }.map(\.id))
+            if let journal {
+                if !old.isEmpty { journal.removeLines { old.contains($0.entry.id) } }
+                // Relu au prochain accès.
+                cache = [:]
+                cacheFrom = nil
+            } else {
+                for id in old { cache[id] = nil }
             }
-            return count
+            return old.count
         }
         return removed + actions.remove(before: cutoff)
     }
 
-    /// Appelé verrou pris. Fichier présent mais illisible (version plus récente de Loop, fichier abîmé) : mis de côté
-    /// sous un autre nom, jamais écrasé, et le journal repart vide.
-    private func load() -> FileContent {
-        if let cache { return cache }
-        var content = FileContent(entries: [], exportedThrough: nil)
-        if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            guard let data = try? Data(contentsOf: fileURL) else {
-                // Pas lisible pour l'instant (fichier protégé tant que l'iPhone n'a pas été déverrouillé) : ni mis de
-                // côté, ni gardé en mémoire, ni écrit ; nouvel essai au prochain accès.
-                saveError = UnreadableFile.Failure(path: fileURL.path)
-                return content
-            }
-            if let decoded = try? decoder.decode(FileContent.self, from: data) {
-                content = decoded
-            } else if !UnreadableFile.setAside(fileURL) {
-                saveError = UnreadableFile.Failure(path: fileURL.path)
-                return content
-            }
+    // MARK: - Fichiers (verrou pris)
+
+    /// Appelé verrou pris. Premier accès : migration de l'ancien fichier unique, puis état de l'export. Faux si le
+    /// journal n'est pas lisible pour l'instant (fichier protégé tant que l'iPhone n'a pas été déverrouillé) : rien
+    /// n'est lu ni écrit, nouvel essai au prochain accès.
+    private func prepare() -> Bool {
+        if prepared { return true }
+        guard let journal, let fileURL else { prepared = true; return true }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: fileURL.path) {
+            guard migrateLegacy(from: fileURL, into: journal) else { return false }
         }
-        cache = content
-        return content
+        if let exportURL, let data = try? Data(contentsOf: exportURL),
+           let state = try? JSONDecoder().decode(ExportState.self, from: data) {
+            exported = state.exportedThrough
+        }
+        prepared = true
+        saveError = nil
+        return true
     }
 
-    /// Appelé verrou pris.
-    private func save(_ content: FileContent) {
-        // Fichier illisible pas encore mis de côté : jamais écrasé.
-        guard cache != nil || fileURL == nil else { return }
-        cache = content
-        guard let fileURL else { return }
+    /// Découpe l'ancien fichier en fichiers de jour, relit le résultat, et ne le met de côté (`.ancien`) que s'il est
+    /// égal à l'original. Sinon les fichiers écrits sont retirés et l'ancien fichier reste en place.
+    private func migrateLegacy(from legacy: URL, into journal: DailyJournal<InsulinLogLine>) -> Bool {
+        guard let data = try? Data(contentsOf: legacy) else {
+            saveError = UnreadableFile.Failure(path: legacy.path)
+            return false
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let old = try? decoder.decode(FileContent.self, from: data) else {
+            // Fichier abîmé ou d'une version plus récente : mis de côté, jamais écrasé ; le journal repart vide.
+            if UnreadableFile.setAside(legacy) { return true }
+            saveError = UnreadableFile.Failure(path: legacy.path)
+            return false
+        }
+        var written: [Date] = []
         do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            try encoder.encode(content).write(to: fileURL, options: .atomic)
+            var byDay: [String: (date: Date, lines: [InsulinLogLine])] = [:]
+            for entry in old.entries.sorted(by: { $0.date < $1.date }) {
+                let name = DailyJournal<InsulinLogLine>.dayName(of: entry.date)
+                byDay[name, default: (entry.date, [])].lines.append(InsulinLogLine(op: "add", entry: entry))
+            }
+            for (_, day) in byDay {
+                var lines = day.lines
+                if dropLineInMigrationForTests, !lines.isEmpty { lines.removeLast() }
+                try journal.writeDay(day.date, lines: lines)
+                written.append(day.date)
+            }
+            if let through = old.exportedThrough, let exportURL {
+                try FileManager.default.createDirectory(at: journal.directory, withIntermediateDirectories: true)
+                try JSONEncoder().encode(ExportState(exportedThrough: through)).write(to: exportURL, options: .atomic)
+            }
+        } catch {
+            saveError = error
+            undo(written, journal: journal)
+            return false
+        }
+        // Relecture complète : mêmes doses, mêmes valeurs, même date d'export.
+        let reread = Dictionary(journal.allLines().map { ($0.entry.id, $0.entry) }, uniquingKeysWith: { _, last in last })
+        let original = Dictionary(old.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard reread == original else {
+            saveError = UnreadableFile.Failure(path: legacy.path + " (conversion non vérifiée, ancien fichier gardé)")
+            undo(written, journal: journal)
+            return false
+        }
+        let stamp = Int(Date().timeIntervalSince1970)
+        var target = legacy.appendingPathExtension("ancien")
+        if FileManager.default.fileExists(atPath: target.path) { target = legacy.appendingPathExtension("ancien-\(stamp)") }
+        guard (try? FileManager.default.moveItem(at: legacy, to: target)) != nil else {
+            saveError = UnreadableFile.Failure(path: legacy.path)
+            return false
+        }
+        return true
+    }
+
+    private func undo(_ days: [Date], journal: DailyJournal<InsulinLogLine>) {
+        for date in days { try? FileManager.default.removeItem(at: journal.fileURL(for: date)) }
+        if let exportURL { try? FileManager.default.removeItem(at: exportURL) }
+    }
+
+    /// Dernière ligne de chaque `id`, des fichiers dont le jour est ≥ celui de `from` moins un jour.
+    private func ensureLoaded(from: Date) {
+        if let cacheFrom, cacheFrom <= from { return }
+        guard let journal else { return }
+        let lines = journal.lines(from: from.addingTimeInterval(-86400), to: .distantFuture.addingTimeInterval(0))
+        var loaded: [String: InsulinLogEntry] = [:]
+        for line in lines { loaded[line.entry.id] = line.entry }
+        // Ce qui a été écrit pendant ce temps et n'est pas encore relu reste vu : le cache garde sa version.
+        for (id, entry) in cache { loaded[id] = entry }
+        cache = loaded
+        cacheFrom = from
+    }
+
+    private func allEntries() -> [InsulinLogEntry] {
+        guard let journal else { return Array(cache.values) }
+        var all: [String: InsulinLogEntry] = [:]
+        for line in journal.allLines() { all[line.entry.id] = line.entry }
+        for (id, entry) in cache { all[id] = entry }
+        return Array(all.values)
+    }
+
+    private func write(_ entry: InsulinLogEntry, isNew: Bool, now: Date) {
+        journal?.append(InsulinLogLine(op: isNew ? "add" : "edit", entry: entry), now: now)
+    }
+
+    private func saveExport() {
+        guard let exportURL, let data = try? JSONEncoder().encode(ExportState(exportedThrough: exported)) else { return }
+        do {
+            try FileManager.default.createDirectory(at: exportURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: exportURL, options: .atomic)
             saveError = nil
         } catch {
             saveError = error
@@ -310,6 +499,14 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
     /// une suppression ; nil pour tout le reste, dont les bolus délivrés par la vraie pompe.
     public var removableBolusID: String? = nil
     public var delivery: Delivery = .none
+    /// Ce que la pompe en dit (v98, tâche 26) : marque « confirmé par la pompe » ou « écart » sur la ligne, détail du bolus.
+    public var pump: PumpDoseCheck? = nil
+    /// Ligne de correction d'après la pompe annulée : la ligne reste, marquée.
+    public var correctionUndone = false
+    /// Correction faite d'après la pompe : « Annuler la correction » (identifiant de l'écart).
+    public var correctionDiscrepancyID: String? = nil
+    /// « confirmé par la pompe » ou « écart » ; nil si la pompe n'a rien dit.
+    public var pumpMark: String? { pump.map { $0.confirmed ? "confirmé par la pompe" : "écart" } }
 
     /// Durée pendant laquelle un bolus noté par erreur peut être supprimé : celle sur laquelle le journal repère une
     /// dose effacée dans Loop (fenêtre de 20 h de `GhostConnector.updateInsulinLog`), pour que la ligne soit marquée.
@@ -321,9 +518,30 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
         return id
     }
 
+    /// Feuille de détail d'un bolus ou d'une correction (v98, tâche 26) : ce que la pompe en dit. Vide si la pompe n'a
+    /// rien dit. « Fin (estimée) » : l'heure de fin n'est pas lue, elle est calculée à 1,5 U/min (`PumpStats`).
+    public func pumpDetailLines(timeZone: TimeZone = .current) -> [(label: String, value: String)] {
+        guard let pump else { return [] }
+        let n: (Double) -> String = { LoopActions.number($0) + " U" }
+        var lines: [(String, String)] = []
+        if let programmed = pump.programmed { lines.append(("Programmé", n(programmed))) }
+        if let delivered = pump.delivered { lines.append(("Délivré selon la pompe", n(delivered))) }
+        if let counted = pump.loopUnits { lines.append(("Ce que Loop comptait", n(counted))) }
+        lines.append(("Début", PumpCheckPolicy.hour(date, timeZone)))
+        if let delivered = pump.delivered, delivered > 0, category == .bolus, !isCorrection {
+            let end = date.addingTimeInterval(delivered / PumpStats.bolusRate * 60)
+            lines.append(("Fin (estimée)", PumpCheckPolicy.hour(end, timeZone)))
+        }
+        if isCorrection { lines.append(("Correction", summary)) }
+        return lines
+    }
+
+    /// Ligne « Corrigée d'après la pompe » (et pas la dose elle-même).
+    public var isCorrection: Bool { origin == "Corrigée d'après la pompe" }
+
     public static func make(entries: [InsulinLogEntry], actions: [LoopAction], timeZone: TimeZone = .current) -> [InsulinLogRow] {
         let doses = entries.map { e in
-            InsulinLogRow(id: "dose-" + e.id, date: e.date, category: e.kind == .bolus ? .bolus : .basal,
+            InsulinLogRow(id: "dose-" + e.id, date: e.date, category: (e.kind == .bolus || e.kind == .pumpCorrection) ? .bolus : .basal,
                           origin: e.origin, summary: e.summary, units: e.units,
                           rate: e.kind == .suspend ? 0 : e.rate,
                           durationMinutes: e.end.map { Int(($0.timeIntervalSince(e.date) / 60).rounded()) },
@@ -332,7 +550,9 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
                           isRealDose: true,
                           removableBolusID: e.kind == .bolus && e.removedFromLoop == nil
                               && (e.declared || e.simulator == true) ? e.id : nil,
-                          delivery: e.declared ? .declared : (e.injected ? (e.kind == .bolus ? .injected : .applied) : .notSent))
+                          delivery: e.declared ? .declared : (e.injected ? (e.kind == .bolus ? .injected : .applied) : .notSent),
+                          pump: e.pump, correctionUndone: e.kind == .pumpCorrection && (e.correctionUndone == true || e.removedFromLoop != nil),
+                          correctionDiscrepancyID: e.kind == .pumpCorrection ? e.pump?.discrepancyID : nil)
         }
         let loopActions = actions.map { a in
             InsulinLogRow(id: "action-" + a.id.uuidString, date: a.date,
@@ -349,12 +569,15 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
     static func delivery(of kind: LoopAction.Kind) -> Delivery {
         switch kind {
         case .bolusRefused, .bolusExpired, .bolusWithdrawn, .bolusFailed, .blocked, .mealProposed, .validationNeeded,
-             .basalProposed, .mealReduced:
+             .basalProposed, .mealReduced, .mealHeld:
             return .notSent
         case .correction:
             return AutomaticBolus.allowed ? .none : .notSent
         case .bolusUncertain:
             return .uncertain
+        case .declaredDoseRemoved, .declaredDoseRemovalFailed, .reservoirDiscrepancy, .snackQuestion, .liveActivityFailed,
+             .sensorGuardOpened, .sensorGuardResumed:
+            return .none
         case .bolusValidated, .basalApplied, .basalCancelled, .mealStopped, .mealDose, .preBolus:
             return .none
         }
@@ -366,7 +589,9 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
         case .mealProposed, .validationNeeded, .basalProposed: return "Proposé par Loop"
         case .bolusValidated: return "Validé"
         case .bolusRefused: return "Refusé"
-        case .bolusExpired, .bolusWithdrawn, .basalCancelled, .mealStopped, .blocked, .mealReduced: return "Loop"
+        case .bolusExpired, .bolusWithdrawn, .basalCancelled, .mealStopped, .blocked, .mealReduced, .declaredDoseRemoved,
+             .declaredDoseRemovalFailed, .reservoirDiscrepancy, .snackQuestion, .liveActivityFailed, .mealHeld,
+             .sensorGuardOpened, .sensorGuardResumed: return "Loop"
         case .bolusFailed, .bolusUncertain: return "Envoi par Loop"
         case .correction, .mealDose, .preBolus, .basalApplied: return "Loop"
         }
@@ -459,25 +684,7 @@ public struct InsulinStatus: Equatable, Sendable {
         } else {
             basal = "Basale inconnue"
         }
-        guard let lastBolus, let units = lastBolus.units else {
-            return InsulinStatus(basal: basal, lastBolus: "Aucun bolus noté")
-        }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let day: String
-        if calendar.isDate(lastBolus.date, inSameDayAs: now) {
-            day = ""
-        } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-                  calendar.isDate(lastBolus.date, inSameDayAs: yesterday) {
-            day = "hier "
-        } else {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "fr_FR")
-            formatter.timeZone = timeZone
-            formatter.dateFormat = "dd/MM"
-            day = "le \(formatter.string(from: lastBolus.date)) "
-        }
-        return InsulinStatus(basal: basal,
-                             lastBolus: "Dernier bolus \(LoopActions.number(units)) U \(day)à \(LoopActions.time(lastBolus.date, timeZone))")
+        let value = LoopModeTexts.lastBolusValue(units: lastBolus?.units, date: lastBolus?.date, now: now, timeZone: timeZone)
+        return InsulinStatus(basal: basal, lastBolus: "Dernier bolus " + value)
     }
 }

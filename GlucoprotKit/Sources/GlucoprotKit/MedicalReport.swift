@@ -1,12 +1,51 @@
 import Foundation
 
-/// Période d'un rapport pour l'équipe médicale : celles du bilan de santé, plus 7 et 14 jours.
-enum ReportPeriod: String, CaseIterable, Identifiable {
+/// Période d'un rapport pour l'équipe médicale : celles du bilan de santé, plus 7 et 14 jours, « Depuis le dernier
+/// rendez-vous » et un intervalle donné (bouton « Rapport pour l'équipe médicale » d'un rendez-vous).
+enum ReportPeriod: Hashable, Identifiable {
     case week, twoWeeks, month, quarter, halfYear, year
+    /// De la date du dernier rendez-vous passé (tous soignants) à maintenant.
+    case sinceLastAppointment(Date)
+    /// Un intervalle choisi (rendez-vous précédent d'un soignant jusqu'à ce rendez-vous).
+    case between(DateInterval)
 
-    var id: String { rawValue }
+    /// Les six périodes fixes, dans l'ordre du sélecteur.
+    static let fixed: [ReportPeriod] = [.week, .twoWeeks, .month, .quarter, .halfYear, .year]
+    static var allCases: [ReportPeriod] { fixed }
+
+    /// Le choix proposé : les périodes fixes, plus « Depuis le dernier rendez-vous » s'il y a un rendez-vous passé.
+    static func choices(lastAppointment: Date?) -> [ReportPeriod] {
+        fixed + (lastAppointment.map { [.sinceLastAppointment($0)] } ?? [])
+    }
+
+    /// Nom court sans espace ni accent (noms de fichiers).
+    var rawValue: String {
+        switch self {
+        case .week: "week"
+        case .twoWeeks: "twoWeeks"
+        case .month: "month"
+        case .quarter: "quarter"
+        case .halfYear: "halfYear"
+        case .year: "year"
+        case .sinceLastAppointment: "sinceLastAppointment"
+        case .between: "between"
+        }
+    }
+
+    var id: String {
+        switch self {
+        case .sinceLastAppointment(let date): "since-\(date.timeIntervalSinceReferenceDate)"
+        case .between(let interval): "between-\(interval.start.timeIntervalSinceReferenceDate)-\(interval.end.timeIntervalSinceReferenceDate)"
+        default: rawValue
+        }
+    }
+
     /// 3 mois : la période d'une HbA1c.
     static let standard = ReportPeriod.quarter
+
+    private static func frenchDay(_ date: Date) -> String {
+        date.formatted(.dateTime.day().month(.wide).locale(Locale(identifier: "fr_FR")))
+    }
 
     var label: String {
         switch self {
@@ -16,10 +55,12 @@ enum ReportPeriod: String, CaseIterable, Identifiable {
         case .quarter: "3 mois"
         case .halfYear: "6 mois"
         case .year: "1 an"
+        case .sinceLastAppointment(let date): "Depuis le dernier rendez-vous (\(Self.frenchDay(date)))"
+        case .between(let interval): "Du \(Self.frenchDay(interval.start)) au \(Self.frenchDay(interval.end))"
         }
     }
 
-    /// Libellé court, pour le sélecteur (six choix sur la largeur de l'écran).
+    /// Libellé court, pour le sélecteur (jusqu'à sept choix sur la largeur de l'écran).
     var shortLabel: String {
         switch self {
         case .week: "7 j"
@@ -28,10 +69,12 @@ enum ReportPeriod: String, CaseIterable, Identifiable {
         case .quarter: "3 mois"
         case .halfYear: "6 mois"
         case .year: "1 an"
+        case .sinceLastAppointment: "Dernier RDV"
+        case .between: "RDV"
         }
     }
 
-    /// Nombre de jours des périodes courtes (nil pour celles du bilan de santé, comptées en mois).
+    /// Nombre de jours des périodes courtes (nil pour celles du bilan de santé, comptées en mois, et les intervalles).
     var days: Int? {
         switch self {
         case .week: 7
@@ -40,19 +83,25 @@ enum ReportPeriod: String, CaseIterable, Identifiable {
         }
     }
 
-    /// La période du bilan de santé qui a les mêmes bornes (nil pour 7 et 14 jours).
+    /// La période du bilan de santé qui a les mêmes bornes (nil pour 7 et 14 jours et les intervalles).
     var reviewPeriod: ReviewPeriod? {
         switch self {
-        case .week, .twoWeeks: nil
         case .month: .month
         case .quarter: .quarter
         case .halfYear: .halfYear
         case .year: .year
+        case .week, .twoWeeks, .sinceLastAppointment, .between: nil
         }
     }
 
-    /// 7 ou 14 jours : du début du jour − (n − 1) j jusqu'à `now`. Les autres : mêmes bornes que `ReviewPeriod`.
+    /// 7 ou 14 jours : du début du jour − (n − 1) j jusqu'à `now`. Les autres : mêmes bornes que `ReviewPeriod` ;
+    /// « depuis le dernier rendez-vous » : de ce rendez-vous à `now`.
     func interval(now: Date, calendar: Calendar = .current) -> DateInterval {
+        switch self {
+        case .sinceLastAppointment(let date): return DateInterval(start: min(date, now), end: now)
+        case .between(let interval): return interval
+        default: break
+        }
         if let review = reviewPeriod { return review.interval(now: now, calendar: calendar) }
         let back = calendar.date(byAdding: .day, value: -((days ?? 14) - 1), to: calendar.startOfDay(for: now)) ?? now
         return DateInterval(start: back, end: now)
@@ -60,10 +109,22 @@ enum ReportPeriod: String, CaseIterable, Identifiable {
 
     /// La période de même durée qui précède.
     func previous(now: Date, calendar: Calendar = .current) -> DateInterval {
+        switch self {
+        case .sinceLastAppointment, .between:
+            let current = interval(now: now, calendar: calendar)
+            return DateInterval(start: current.start.addingTimeInterval(-current.duration), end: current.start)
+        default: break
+        }
         if let review = reviewPeriod { return review.previous(now: now, calendar: calendar) }
         let current = interval(now: now, calendar: calendar)
         let back = calendar.date(byAdding: .day, value: -(days ?? 14), to: current.start) ?? current.start
         return DateInterval(start: back, end: current.start)
+    }
+
+    /// Nombre de jours de la période (pour décider de la forme du rapport).
+    func dayCount(now: Date, calendar: Calendar = .current) -> Int {
+        let current = interval(now: now, calendar: calendar)
+        return max(1, Int((current.duration / 86_400).rounded(.up)))
     }
 }
 
@@ -96,6 +157,11 @@ struct ReportInputs {
     var deliveries: [InsulinDelivery] = []
     /// La pompe : pilotée par Loop, gérée hors de Loop (pompe simulée dans Loop, PDM, application Medtrum), ou aucune.
     var pump = PumpSetup.none
+    /// Chiffres de Loop pour le rapport complet (insuline par origine, pompe, repas, réglages, événements, journées
+    /// détaillées). nil : Loop ne fournit rien, le rapport est celui de Gluciprote seul.
+    var loop: CareReportLoopData?
+    /// Prévisions de Loop notées sur la période (`LoopForecastLog`), pour les pages de courbes. Lues sur l'iPhone seulement.
+    var loopForecasts: [ForecastComparison.Sample] = []
 
     @MainActor
     static func current(store: Store) -> ReportInputs {
@@ -366,6 +432,9 @@ enum MedicalReport {
         if settings.tracksCholesterol, !inputs.lipidResults.isEmpty {
             block("Cholestérol", cholesterolLines(inputs, meals: meals, settings: mgdlSettings))
         }
+        // Rapport complet (v98) : synthèse et tableaux ajoutés à partir des chiffres de Loop.
+        let loopLines = MedicalExport.loopMarkdown(inputs, period: period, now: now, calendar: calendar)
+        if !loopLines.isEmpty { out += loopLines }
         block("Fiabilité des prévisions", forecastRows(inputs.forecastJournal, in: interval))
         block("Qualité des données", quality(current, meals: meals, interval: interval, calendar: calendar, glucose: glucose))
         while out.last == "" { out.removeLast() }

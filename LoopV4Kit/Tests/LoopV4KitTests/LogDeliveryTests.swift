@@ -24,6 +24,9 @@ final class LogDeliveryTests: XCTestCase {
         XCTAssertEqual(InsulinLogRow.delivery(of: .bolusExpired), .notSent)
         XCTAssertEqual(InsulinLogRow.delivery(of: .bolusWithdrawn), .notSent)
         XCTAssertEqual(InsulinLogRow.delivery(of: .mealProposed), .notSent)
+        XCTAssertEqual(InsulinLogRow.delivery(of: .mealHeld), .notSent)
+        XCTAssertEqual(InsulinLogRow.origin(of: .mealHeld), "Loop")
+        XCTAssertTrue(LoopAction(date: Date(), kind: .mealHeld, mode: .closed, simulated: false, units: 4, reason: "test").summary.contains("en attente de la fin du bolus"))
         XCTAssertEqual(InsulinLogRow.delivery(of: .bolusUncertain), .uncertain)
         // La validation n'a pas d'étiquette : la dose partie a sa propre ligne ✅.
         XCTAssertEqual(InsulinLogRow.delivery(of: .bolusValidated), .none)

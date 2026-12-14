@@ -5,7 +5,7 @@ import Observation
 @Observable
 final class AppNavigation {
     enum Tab: Hashable {
-        case meal, prepare, day, trends, foods, advice, analysis, settings, trio
+        case meal, prepare, dashboard, day, trends, foods, advice, analysis, settings, trio
         /// Archive des repas et rendez-vous (menu ☰), jamais dans la barre.
         case mealHistory, careAgenda
         /// Onglet de Loop, seulement quand Glucoprot est intégré à Loop.
@@ -47,10 +47,18 @@ final class AppNavigation {
     }
 
     /// Ouvre un écran du menu et referme le panneau.
+    /// Dans Loop, c'est Loop qui présente l'écran (`onMenuScreenRequest`) ; sinon il s'affiche via `menuScreen`.
     func open(_ screen: MenuScreen) {
         isMenuOpen = false
-        menuScreen = screen
+        if let onMenuScreenRequest {
+            onMenuScreenRequest(screen)
+        } else {
+            menuScreen = screen
+        }
     }
+
+    /// Posé par Loop : présente lui-même l'écran du menu demandé par un écran Gluciprote.
+    var onMenuScreenRequest: ((MenuScreen) -> Void)?
 
     /// Flèche de retour d'un écran du menu : on revient à l'onglet d'où l'on venait.
     func closeMenuScreen() {
@@ -60,11 +68,12 @@ final class AppNavigation {
     // MARK: Barre et menu
 
     /// Les cinq boutons fixes en bas. 5 au plus : au-delà, iOS ajoute son propre onglet « Plus ».
+    /// Dashboard remplace Préparer (désormais en tête de MANGER dans le menu ☰).
     /// Dans Loop (demande du 15/11/2026) : Prévision prend la place d'Aliments, qui passe dans le menu ☰ (MANGER).
     /// Suivi du diabète coupé (`showsLoop` faux) : pas de Prévision, Aliments reste dans la barre.
     static func barTabs(inLoop: Bool, showsLoop: Bool = true) -> [Tab] {
-        guard inLoop else { return [.meal, .prepare, .day, .foods, .trends] }
-        return [.meal, .loop, .prepare, .day, showsLoop ? .trio : .foods]
+        guard inLoop else { return [.meal, .dashboard, .day, .foods, .trends] }
+        return [.meal, .loop, .dashboard, .day, showsLoop ? .trio : .foods]
     }
 
     /// Écrans du menu ☰, rangés par thème. Suivi est dans la barre de Gluciprote seule, dans le menu de Loop ;
@@ -80,7 +89,7 @@ final class AppNavigation {
         var sections = [
             MenuSection(title: "SUIVRE", items: follow),
             // Sans la section INSULINE, l'archive des repas reste accessible ici.
-            MenuSection(title: "MANGER", items: inLoop && showsLoop ? [.foods, .advice] : [.advice, .mealHistory]),
+            MenuSection(title: "MANGER", items: [.prepare] + (inLoop && showsLoop ? [.foods, .advice] : [.advice, .mealHistory])),
         ]
         // Historique des repas rangé sous INSULINE (demande du 18/11/2026) : glycémie, glucides et bolus s'y lisent ensemble.
         if inLoop && showsLoop { sections.append(MenuSection(title: "INSULINE", items: [.insulinLog, .ghost, .mealHistory])) }
@@ -91,7 +100,7 @@ final class AppNavigation {
 
 /// Écran rangé dans le menu ☰.
 public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
-    case trends, analysis, trio, foods, advice, settings
+    case prepare, trends, analysis, trio, foods, advice, settings
     /// Repas de plus de 6 jours et export de l'historique.
     case mealHistory
     /// Module « Rendez-vous et prises de sang ».
@@ -103,6 +112,7 @@ public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
+        case .prepare: "Préparer"
         case .trends: "Suivi"
         case .analysis: "Analyse"
         case .trio: "Prévision"
@@ -119,6 +129,7 @@ public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
     /// Précision sous le titre, pour savoir ce qu'on va trouver.
     public var detail: String {
         switch self {
+        case .prepare: ""
         case .trends: "Courbes"
         case .analysis: "Bilan des repas"
         case .trio: "Loop, Trio, comparaison"
@@ -134,6 +145,7 @@ public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
 
     public var symbol: String {
         switch self {
+        case .prepare: "list.bullet.clipboard"
         case .trends: "chart.xyaxis.line"
         case .analysis: "chart.bar.doc.horizontal"
         case .trio: "chart.line.uptrend.xyaxis"
@@ -150,6 +162,7 @@ public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
     /// Écran Gluciprote correspondant ; nil pour les écrans de Loop.
     var tab: AppNavigation.Tab? {
         switch self {
+        case .prepare: .prepare
         case .trends: .trends
         case .analysis: .analysis
         case .trio: .trio

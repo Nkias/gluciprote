@@ -214,8 +214,8 @@ public struct DebriefDiagnostics: Encodable, Equatable, Sendable {
                         + "\(n(SafetyLocks.reservoirLimit)) U ; pompe simulée (PDM) : Loop fixe joignable et réservoir 100 U"),
             LockInfo(code: "V8", name: "activité", blocks: all, trigger: "préréglage Activité en cours"),
             LockInfo(code: "V9", name: "nuit", blocks: all, trigger: "heure locale entre 0 h et 6 h"),
-            LockInfo(code: "V10", name: "alcool", blocks: all,
-                     trigger: "verre noté il y a moins de \(n(SafetyLocks.alcoholHours)) h"),
+            LockInfo(code: "V10", name: "alcool (supprimé le 05/12/2026)", blocks: all,
+                     trigger: "ne bloque plus rien ; seulement dans les journaux d'avant le 05/12/2026"),
         ]
     }
 
@@ -779,7 +779,11 @@ public struct DebriefDiagnostics: Encodable, Equatable, Sendable {
             let simulated = (input.notes ?? []).contains { $0.contains("pompe simulée") }
             var parts: [String] = []
             if !input.pumpReachable { parts.append("pompe injoignable") }
-            if input.bolusInProgress { parts.append("bolus en cours") }
+            if input.bolusInProgress {
+                if let units = input.bolusInProgressUnits, let start = input.bolusInProgressStart {
+                    parts.append(BolusInProgress.text(units: units, start: start, timeZone: input.timeZone))
+                } else { parts.append("bolus en cours") }
+            }
             if let r = input.reservoir, r.isFinite { if r < SafetyLocks.reservoirLimit { parts.append("réservoir \(n(r)) U") } }
             else { parts.append("réservoir inconnu (aucune lecture de moins d'1 h)") }
             parts.append(simulated ? "pompe simulée" : "pompe non simulée : vraie pompe déclarée dans Loop")
@@ -789,12 +793,7 @@ public struct DebriefDiagnostics: Encodable, Equatable, Sendable {
         case .night:
             return (nil, "heure locale dans la nuit", "de 0 h à 6 h", true)
         case .alcohol:
-            let threshold = "< \(n(SafetyLocks.alcoholHours)) h"
-            guard let input else { return (nil, missing, threshold, false) }
-            guard let drink = input.lastAlcohol else { return (nil, "aucun verre noté", threshold, true) }
-            let hours = now.timeIntervalSince(drink) / 3600
-            guard hours >= 0 else { return (nil, "verre noté à une heure future", threshold, true) }
-            return (hours, "dernier verre il y a \(n(hours)) h", threshold, true)
+            return (nil, "verrou supprimé le 05/12/2026", "aucun", input != nil)
         }
     }
 

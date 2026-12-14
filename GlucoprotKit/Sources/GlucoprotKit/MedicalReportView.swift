@@ -7,6 +7,8 @@ struct MedicalReportView: View {
     @Environment(Store.self) private var store
     @Environment(\.loopBridge) private var loop
     @State private var period: ReportPeriod
+    /// Choix de l'utilisateur pour « Jours avec hypo ou > 250 » ; nil : la valeur par défaut de la période.
+    @State private var eventfulChoice: Bool?
     @State private var preview: ReportPreview?
     @State private var answer: String?
     @State private var answerPDF: URL?
@@ -19,12 +21,31 @@ struct MedicalReportView: View {
         _period = State(initialValue: initialPeriod)
     }
 
+    /// Ouvert depuis un rendez-vous : la période est l'intervalle donné.
+    init(initialInterval: DateInterval) {
+        _period = State(initialValue: .between(initialInterval))
+    }
+
+    /// Les choix de période : les six fixes, « Depuis le dernier rendez-vous » s'il existe un rendez-vous passé,
+    /// et l'intervalle d'un rendez-vous quand l'écran a été ouvert depuis celui-ci.
+    private var periodChoices: [ReportPeriod] {
+        var choices = ReportPeriod.choices(lastAppointment: CareAgendaStore.load().lastAppointment(before: .now))
+        if case .between = period { choices.append(period) }
+        return choices
+    }
+
     /// Ce qui relance le calcul : la période et le prénom.
     private struct Key: Equatable {
         let period: ReportPeriod
         let firstName: String
         let diabetesType: DiabetesType
         let pumpManagedBy: PumpManagement
+        let eventful: Bool
+    }
+
+    /// Pages de courbes : seulement les jours avec hypo ou > 250 ? Par défaut au-delà de 93 jours, modifiable.
+    private var onlyEventful: Bool {
+        eventfulChoice ?? DayPanels.defaultOnlyEventful(periodDays: period.dayCount(now: .now))
     }
 
     var body: some View {
@@ -33,11 +54,23 @@ struct MedicalReportView: View {
         List {
             Section {
                 Picker("Période", selection: $period) {
-                    ForEach(ReportPeriod.allCases) { Text($0.shortLabel).tag($0) }
+                    ForEach(periodChoices) { Text($0.shortLabel).tag($0) }
                 }
                 .pickerStyle(.segmented)
             } header: {
                 Text("Période")
+            } footer: {
+                Text(period.label)
+            }
+
+            if loop != nil {
+                Section {
+                    Toggle("Jours avec hypo ou > 250", isOn: Binding(get: { onlyEventful }, set: { eventfulChoice = $0 }))
+                } footer: {
+                    Text(onlyEventful
+                         ? "Une page de courbes seulement pour les jours avec une hypo ou un passage au-dessus de 250."
+                         : "Une page de courbes pour chaque jour de la période.")
+                }
             }
 
             Section {
@@ -148,10 +181,11 @@ struct MedicalReportView: View {
         .navigationTitle("Rapport pour l'équipe médicale")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: Key(period: period, firstName: store.settings.firstName, diabetesType: store.settings.diabetesType,
-                          pumpManagedBy: store.settings.pumpManagedBy)) {
+                          pumpManagedBy: store.settings.pumpManagedBy, eventful: onlyEventful)) {
             await refresh()
         }
         .onChange(of: period) {
+            eventfulChoice = nil
             answer = nil
             answerPDF = nil
             error = nil
@@ -232,13 +266,24 @@ struct MedicalReportView: View {
             let interval = period.interval(now: now)
             inputs.deliveries = await loop.insulinDeliveries(start: interval.start, end: interval.end)
         }
+        let only = onlyEventful
+        // Chiffres de Loop pour le rapport complet, et pages de courbes : seulement les jours retenus sont détaillés.
+        if let loop {
+            let interval = period.interval(now: now)
+            let sensor = inputs.review.readings.filter { $0.source.isSensor }
+            let days = DayPanels.selectedDays(interval: interval, readings: sensor, onlyEventful: only)
+            inputs.loop = await loop.careReportLoopData(from: interval.start, to: interval.end, detailedDays: Set(days))
+            if inputs.loop != nil {
+                inputs.loopForecasts = await Task.detached { LoopForecastLog.samples(from: interval.start, to: interval.end) }.value
+            }
+        }
         // Le type de diabète relance aussi le calcul (il figure dans le profil du rapport).
         let computed = await Task.detached(priority: .userInitiated) { () -> (String, String, [ReportPreview.Entry], MedicalExport.Charts) in
             let text = MedicalReport.markdown(inputs, period: period, now: now)
             let external = MedicalReport.markdown(inputs, period: period, now: now, audience: .external)
             let sections = MedicalReport.included(inputs, period: period, now: now)
                 .map { ReportPreview.Entry(section: $0.section, included: $0.included, detail: $0.detail) }
-            return (text, external, sections, MedicalExport.charts(inputs, period: period, now: now))
+            return (text, external, sections, MedicalExport.charts(inputs, period: period, now: now, onlyEventful: only))
         }.value
         guard !Task.isCancelled else { return }
         let (text, external, sections, charts) = computed

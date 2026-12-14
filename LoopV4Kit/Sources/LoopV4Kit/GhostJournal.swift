@@ -3,7 +3,7 @@ import Foundation
 // Journal du fantôme : une décision simulée par boucle, écrite de façon atomique. Rien n'y est envoyé à la pompe.
 // Borné en taille (revue finale, I2) : le fichier vivant `ghost-journal.json`, réécrit à chaque boucle, ne garde
 // que les décisions d'hier et d'aujourd'hui (environ 300 Ko) ; les jours précédents passent dans un fichier par
-// jour, gardé 30 jours, puis dans un résumé par jour (voir `GhostArchive`). Les lectures par période
+// jour, gardé 365 jours, puis dans un résumé par jour (voir `GhostArchive`). Les lectures par période
 // (`decisions(from:to:)`, `comparison(on:)`) réunissent les deux.
 // - Contenu invalide (JSON corrompu) : copié à côté (jamais perdu), nouveau journal qui note depuis quand
 //   (`unreadableSince`).
@@ -57,7 +57,7 @@ public final class GhostJournal {
     /// App Group de Loop, lu dans l'Info.plist (`AppGroupIdentifier`) : il suit l'équipe Apple de la personne qui compile.
     public static let appGroup: String = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String
         ?? "group.com.example.loopkit.LoopGroup"
-    static let retentionDays = 120.0
+    static let retentionDays = 365.0
     /// Fichier vivant : décisions à partir du début d'hier (jour local). Au-delà, archivées.
     static let liveDays = 1
     /// Archivage impossible (fichier du jour inaccessible) : les décisions restent dans le fichier vivant, mais au
@@ -195,7 +195,7 @@ public final class GhostJournal {
     }
 
     /// Journal en mémoire, jamais écrit, sans entrées gardées : sert au rejeu des corrections (et aux tests).
-    /// - Parameter keepingHours: décisions gardées (par défaut 120 jours) ; le rejeu garde 24 h, assez pour le
+    /// - Parameter keepingHours: décisions gardées (par défaut 365 jours) ; le rejeu garde 24 h, assez pour le
     ///   moteur (6 h de doses, épisode de la dernière décision), ce qui rend chaque boucle rejouée de coût borné.
     public static func inMemory(keepingHours: Double? = nil) -> GhostJournal {
         GhostJournal(memoryOnly: (), archiveDirectory: nil, retention: keepingHours.map { $0 * 3600 })
@@ -224,9 +224,9 @@ public final class GhostJournal {
 
     /// Prévisions de repas enregistrées (une par épisode), dans l'ordre d'ajout.
     public var forecasts: [MealForecast] { decisions.compactMap(\.mealForecast) }
-    /// Entrées des 14 derniers jours avec leurs repas, par ordre chronologique, et jours illisibles ignorés.
+    /// Entrées des 14 derniers jours (rejeu et reconstitution, bien que les fichiers soient gardés 365 jours) avec leurs repas, par ordre chronologique, et jours illisibles ignorés.
     public func replayInputs() -> (inputs: [GhostInput], unreadableDays: [String]) {
-        inputStore?.load() ?? ([], [])
+        inputStore?.load(lastDays: GhostReconstruction.days) ?? ([], [])
     }
 
     /// Ajoute une décision (assainie, numérotée), archive les jours sortis du fichier vivant, réécrit le fichier
@@ -234,7 +234,7 @@ public final class GhostJournal {
     /// - Parameters:
     ///   - now: heure réelle de l'appelant (par défaut la date de la décision) ; les décisions datées
     ///     après `now` ne sont jamais purgées ni archivées et ne déplacent pas la purge.
-    ///   - input: entrée de la boucle, gardée 14 jours pour le rejeu dans le fichier de son jour (ignorée si
+    ///   - input: entrée de la boucle, gardée 365 jours dans le fichier de son jour (ignorée si
     ///     elle contient une valeur non finie ; un échec d'écriture ne bloque rien).
     ///   - timeZone: fuseau des jours locaux (archives), celui de l'entrée de la boucle.
     @discardableResult
@@ -313,7 +313,7 @@ public final class GhostJournal {
     }
 
     /// Déplace les décisions d'avant hier dans le fichier de leur jour, puis (une fois par jour) compacte les
-    /// archives de plus de 30 jours en résumés. Archivage raté : décisions gardées, au plus 7 jours.
+    /// archives de plus de 365 jours en résumés. Archivage raté : décisions gardées, au plus 7 jours.
     private func archiveOldDays(now: Date, timeZone: TimeZone) {
         // Journal pas encore relu (illisible) : rien ne bouge, la fusion se fera à la relecture.
         guard let archive, !pendingLoad, let start = Self.liveStart(now: now, timeZone: timeZone) else { return }
@@ -331,7 +331,7 @@ public final class GhostJournal {
             let fallbackLimit = now.addingTimeInterval(-Self.liveFallbackDays * 86400)
             content.decisions.removeAll { $0.date < start && (archived.contains($0.sequence) || $0.date < fallbackLimit) }
         }
-        // Une fois par jour, ou tout de suite si un jour de plus de 30 jours vient d'être archivé (ancien journal).
+        // Une fois par jour, ou tout de suite si un jour de plus de 365 jours vient d'être archivé (ancien journal).
         if lastCompaction != today || archivedVeryOld {
             lastCompaction = today
             archive.compact(today: today, timeZone: timeZone) { day in
@@ -363,7 +363,7 @@ public final class GhostJournal {
         }
     }
 
-    /// Résumés des jours dont le détail n'est plus gardé (plus de 30 jours).
+    /// Résumés des jours dont le détail n'est plus gardé (plus de 365 jours).
     public var summaries: [GhostDaySummary] {
         lock.withLock { archive?.summaries() ?? [] }
     }
@@ -511,7 +511,7 @@ public final class GhostJournal {
 
     // MARK: - Comparaison du jour
 
-    /// Comparaison du jour local contenant `day` (détail des décisions, ou résumé au-delà de 30 jours).
+    /// Comparaison du jour local contenant `day` (détail des décisions, ou résumé au-delà de 365 jours).
     public func comparison(on day: Date, timeZone: TimeZone) -> DayComparison {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone

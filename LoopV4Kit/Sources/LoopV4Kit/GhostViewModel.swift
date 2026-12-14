@@ -104,8 +104,11 @@ public final class GhostViewModel: ObservableObject {
         guard let loaded else { return }
         let (service, day, timeZone) = (self.service, self.day, self.timeZone)
         let computed = await Task.detached(priority: .userInitiated) { () -> DayData in
+            // Réel recompté d'après le journal d'insuline à jour, doublons retirés exclus (lot 11).
+            let sinceDay = max(1, Date().timeIntervalSince(day) / 86400 + 2)
             let report = GhostDayReport.build(journal: loaded.journal, proposals: loaded.events, day: day,
-                                              timeZone: timeZone)
+                                              timeZone: timeZone,
+                                              insulinEntries: InsulinLog.shared.recent(days: sinceDay))
             let stats = service.stats(day: day, timeZone: timeZone, journal: loaded.journal).0
             return DayData(report: report, stats: stats)
         }.value

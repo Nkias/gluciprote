@@ -133,7 +133,53 @@ struct Pill: View {
     }
 }
 
+/// Disposition qui range les éléments de gauche à droite et passe à la ligne suivante quand la largeur manque.
+/// Un texte long (note, explication) prend toute la largeur disponible et se retourne à la ligne au lieu d'être coupé.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var rowSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var widest: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + rowSpacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return CGSize(width: proposal.width ?? widest, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + rowSpacing
+                rowHeight = 0
+            }
+            view.place(at: CGPoint(x: x, y: y), anchor: .topLeading,
+                       proposal: ProposedViewSize(width: size.width, height: size.height))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
 /// Glucides, protéines et calories d'un aliment ou d'un repas, en pastilles.
+/// Les pastilles passent à la ligne suivante plutôt que de sortir de la carte.
 struct MacroPills: View {
     let carbs: Double
     let protein: Double
@@ -142,7 +188,7 @@ struct MacroPills: View {
     var note: String?
 
     var body: some View {
-        HStack(spacing: 6) {
+        FlowLayout(spacing: 6, rowSpacing: 6) {
             Pill(text: "\(carbs.fr()) g gluc.", foreground: Theme.carbs, background: Theme.carbsSoft)
             Pill(text: "\(protein.fr()) g prot.", foreground: Theme.protein, background: Theme.proteinSoft)
             if let kcal {
@@ -152,7 +198,7 @@ struct MacroPills: View {
                 Text(note)
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
