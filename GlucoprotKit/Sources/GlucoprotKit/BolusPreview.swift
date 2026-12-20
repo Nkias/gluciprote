@@ -48,12 +48,28 @@ enum ActiveInsulin {
     }
 
     static func current(store: Store, loop: GlucoprotLoopBridge?) async -> Double {
-        guard let loop else { return estimate(store: store) }
+        let reading = await currentReading(store: store, loop: loop)
+        return reading.value
+    }
+
+    static func currentReading(store: Store, loop: GlucoprotLoopBridge?) async -> ActiveInsulinReading {
+        guard let loop else { return ActiveInsulinReading(value: estimate(store: store), fromLoop: nil) }
         let meals = store.insulinMeals, deleted = LoopMealLog.deletedMealsByID, settings = store.settings
         // Dans Loop : sa valeur avec pompe ; sans pompe, la plus grande de sa valeur et de l'estimation.
         let pumpConfigured = loop.isPumpConfigured
         let value = await loop.insulinOnBoard()
-        return BolusCalculator.activeInsulin(loop: value, pumpConfigured: pumpConfigured, meals: meals,
+        let resolved = BolusCalculator.activeInsulin(loop: value, pumpConfigured: pumpConfigured, meals: meals,
                                              deletedMeals: deleted, settings: settings)
+        return ActiveInsulinReading(value: resolved, fromLoop: value)
+    }
+}
+
+struct ActiveInsulinReading {
+    let value: Double
+    let fromLoop: Double?
+
+    var usesEstimate: Bool {
+        guard let fromLoop else { return true }
+        return value != fromLoop
     }
 }

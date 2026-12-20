@@ -283,7 +283,7 @@ struct ForecastEntryView: View {
                     LabeledContent("Bolus conseillé · fait", value: "\(advised.fr(settings.bolusDigits)) · \(done.fr(settings.bolusDigits)) U")
                 }
                 if let sugar = inputs.advisedSugar { LabeledContent("Sucre conseillé", value: "\(sugar.fr(0)) g") }
-                if let iob = inputs.insulinOnBoard { LabeledContent("Insuline active", value: "\(iob.fr(2)) U") }
+                if let iob = inputs.insulinOnBoard { LabeledContent("Insuline active", value: "\(ActiveInsulinDisplay.shown(iob).fr(2)) U") }
                 if let ratio = inputs.carbRatio, let isf = inputs.sensitivity, let target = inputs.target {
                     LabeledContent("Ratio · sensibilité · cible",
                                    value: "\(ratio.fr()) g · \(ForecastFormat.glucose(isf, settings: settings)) · \(ForecastFormat.glucose(target, settings: settings))")

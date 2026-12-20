@@ -9,6 +9,9 @@ public struct LoopDeviceSnapshot: Equatable, Sendable {
     public var scheduledBasalRate: Double?
     /// Vrai si Loop a remplacé la basale programmée par une basale temporaire.
     public var basalModifiedByLoop: Bool?
+    /// Début de la basale en cours : début de la basale temporaire, de la suspension ou du segment programmé en
+    /// cours. nil si Loop ne le donne pas.
+    public var activeBasalSince: Date?
     public var lastLoopCompleted: Date?
     public var reservoirUnits: Double?
     /// Fin du patch (date). Loop n'expose que le pourcentage d'usure : cette date reste `nil` côté Loop.
@@ -19,11 +22,12 @@ public struct LoopDeviceSnapshot: Equatable, Sendable {
     public var sensorLifecyclePercent: Double?
 
     public init(activeBasalRate: Double? = nil, scheduledBasalRate: Double? = nil, basalModifiedByLoop: Bool? = nil,
-                lastLoopCompleted: Date? = nil, reservoirUnits: Double? = nil, pumpExpiry: Date? = nil,
+                activeBasalSince: Date? = nil, lastLoopCompleted: Date? = nil, reservoirUnits: Double? = nil, pumpExpiry: Date? = nil,
                 sensorExpiry: Date? = nil, pumpLifecyclePercent: Double? = nil, sensorLifecyclePercent: Double? = nil) {
         self.activeBasalRate = activeBasalRate
         self.scheduledBasalRate = scheduledBasalRate
         self.basalModifiedByLoop = basalModifiedByLoop
+        self.activeBasalSince = activeBasalSince
         self.lastLoopCompleted = lastLoopCompleted
         self.reservoirUnits = reservoirUnits
         self.pumpExpiry = pumpExpiry
@@ -80,5 +84,32 @@ public enum DeviceCheck {
         if let expiry, expiry.timeIntervalSince(now) < expiryWarning { return true }
         if let percent, percent >= lifecycleWarningPercent { return true }
         return false
+    }
+}
+
+/// Début du segment de basale programmée en cours, d'après les plages du programme (lecture seule).
+extension BasalSegment {
+    /// - Parameter items: plages du programme, (début en secondes depuis minuit, débit en U/h), triées ou non.
+    /// Les plages voisines de même débit comptent pour un seul segment. nil sans plage.
+    public static func start(items: [(startTime: TimeInterval, rate: Double)], now: Date, calendar: Calendar) -> Date? {
+        let sorted = items.sorted { $0.startTime < $1.startTime }
+        // Un seul débit sur toute la journée : pas de changement à afficher.
+        guard let first = sorted.first, sorted.contains(where: { $0.rate != first.rate }) else { return nil }
+        let midnight = calendar.startOfDay(for: now)
+        let seconds = now.timeIntervalSince(midnight)
+        // Plage en cours ; avant la première plage du jour, c'est la dernière de la veille.
+        var index = sorted.lastIndex { $0.startTime <= seconds } ?? sorted.count - 1
+        var dayShift = sorted.contains { $0.startTime <= seconds } ? 0 : -1
+        // Remonte tant que la plage précédente a le même débit (au plus un tour de programme).
+        var steps = 0
+        while steps < sorted.count - 1 {
+            let previous = index == 0 ? sorted.count - 1 : index - 1
+            guard sorted[previous].rate == sorted[index].rate else { break }
+            if index == 0 { dayShift -= 1 }
+            index = previous
+            steps += 1
+        }
+        let day = calendar.date(byAdding: .day, value: dayShift, to: midnight) ?? midnight
+        return day.addingTimeInterval(sorted[index].startTime)
     }
 }

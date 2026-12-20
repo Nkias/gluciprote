@@ -480,7 +480,7 @@ index 0000000000000000000000000000000000000000..00b6707b34d6b41c89dc82cbc53ed088
 +final class HistorySyncer {
 +    /// Délai maximal accordé à la lecture d'un enregistrement : un ordre qui arrive attend donc au plus ce temps.
 +    /// 08/12/2026 : 5 s au total auparavant ; la pompe répond en 4 fragments espacés d'environ 1 s et le dernier
-+    /// arrivait souvent à 5 s pile (nombreux échecs, lecture d'un patch bloquée sur un enregistrement).
++    /// arrivait souvent à 5 s pile (106 échecs le 08/12, lecture du patch 198 bloquée sur l'enregistrement 83).
 +    static let readTimeout: TimeInterval = 20
 +    /// Silence toléré entre deux fragments : l'attente repart à chaque fragment reçu (`ResponseWait`).
 +    static let readSilence: TimeInterval = 8
@@ -2513,7 +2513,7 @@ index 0000000000000000000000000000000000000000..aa15f2cfb77889c52382f9d03df4efd9
 +                       t0.addingTimeInterval(silence))
 +        XCTAssertNil(ResponseWait.nextDeadline(started: t0, lastActivity: nil, silence: silence, maximum: maximum,
 +                                               now: t0.addingTimeInterval(silence)))
-+        // Cas réel : fragments à +1, +2, +3 s ; à +5 s on attend encore (jusqu'à +11 s), le 4e arrive à +5 s.
++        // Cas du 08/12 : fragments à +1, +2, +3 s ; à +5 s on attend encore (jusqu'à +11 s), le 4e arrive à +5 s.
 +        let after = ResponseWait.nextDeadline(started: t0, lastActivity: t0.addingTimeInterval(3), silence: silence,
 +                                              maximum: maximum, now: t0.addingTimeInterval(5))
 +        XCTAssertEqual(after, t0.addingTimeInterval(3 + silence))

@@ -93,6 +93,38 @@ struct NextMealForecast {
         return result.sorted { $0.time < $1.time }
     }
 
+    // MARK: Repas passé ou en cours
+
+    /// Dernier repas principal dont l'heure est passée (aujourd'hui, à défaut hier), avec les mêmes heures que
+    /// `choices` : habitude de Loop, sinon réglage ou habitude de Gluciprote. nil si aucune heure n'est connue.
+    static func pastMeal(habits: [PreBolusHabit], meals: [Meal], settings: Settings, now: Date,
+                         calendar: Calendar = .current) -> MealMoment? {
+        let slots: [(moment: MealMoment, minutes: Int)] = MealSchedule.moments.compactMap { moment in
+            let habit = habits.first { $0.mealMoment == moment }
+            guard let minutes = habit?.minutes ?? MealSchedule.minutes(moment, settings: settings, meals: meals,
+                                                                      now: now, calendar: calendar) else { return nil }
+            return (moment, minutes)
+        }
+        return latestPast(slots: slots, now: now, calendar: calendar)
+    }
+
+    /// Cœur pur : parmi les repas (moment, minutes depuis minuit), celui dont l'heure est la plus récente et
+    /// n'est pas après `now`, aujourd'hui puis hier.
+    static func latestPast(slots: [(moment: MealMoment, minutes: Int)], now: Date, calendar: Calendar) -> MealMoment? {
+        let today = calendar.startOfDay(for: now)
+        var best: (moment: MealMoment, time: Date)?
+        for offset in [0, -1] {
+            guard let day = calendar.date(byAdding: .day, value: offset, to: today) else { continue }
+            for slot in slots {
+                guard let time = calendar.date(bySettingHour: slot.minutes / 60, minute: slot.minutes % 60, second: 0, of: day),
+                      time <= now else { continue }
+                if best == nil || time > best!.time { best = (slot.moment, time) }
+            }
+            if best != nil { break }
+        }
+        return best?.moment
+    }
+
     // MARK: Prévision du repas choisi
 
     /// - Parameter forecast: prévision de Loop depuis maintenant, dans l'unité affichée.

@@ -366,14 +366,24 @@ enum ForecastJournal {
         guard !changed.isEmpty || !removed.isEmpty else { return (entries, []) }
         // Capteur trié une fois pour tous les repas modifiés (migration au démarrage, import d'une sauvegarde).
         let sensor = SensorReadings(changed.isEmpty ? [] : readings)
+        // Indexer uniquement les repas modifiés. Les autres entrées gardent leur ordre relatif.
+        let changedIDs = Set(changed.map(\.id))
+        var bySource = Dictionary(grouping: result.filter {
+            $0.kind != .weight && changedIDs.contains($0.sourceID)
+        }, by: \.sourceID)
+        result.removeAll { $0.kind != .weight && changedIDs.contains($0.sourceID) }
         for meal in changed {
-            let previous = old[meal.id]!
-            let before = result.filter { $0.sourceID == meal.id }.map(\.id)
-            result = recording(meal: meal, context: nil, meals: newMeals, sensor: sensor, settings: settings, in: result,
-                               now: now, keepsCurve: !curveChanged(previous, meal))
-            // Repas déplacé loin du capteur : sa courbe n'existe plus, elle est retirée comme supprimée.
-            let after = Set(result.lazy.filter { $0.sourceID == meal.id }.map(\.id))
-            removed.formUnion(before.filter { !after.contains($0) })
+            guard let previous = old[meal.id] else { continue }
+            let before = bySource[meal.id] ?? []
+            let revised = recording(meal: meal, context: nil, meals: newMeals, sensor: sensor, settings: settings,
+                                    in: before, now: now, keepsCurve: !curveChanged(previous, meal))
+            let retained = Set(revised.map(\.id))
+            removed.formUnion(before.map(\.id).filter { !retained.contains($0) })
+            bySource[meal.id] = revised
+        }
+        // Un identifiant répété dans un import ne doit pas créer deux courbes.
+        for meal in changed {
+            if let revised = bySource.removeValue(forKey: meal.id) { result.append(contentsOf: revised) }
         }
         return (result.sorted { $0.createdAt < $1.createdAt }, removed)
     }

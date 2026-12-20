@@ -155,7 +155,7 @@ public struct LoopAction: Codable, Equatable, Sendable, Identifiable {
         if automatic == true { return LoopActions.time(date, timeZone) + " · " + reason }
         var parts = [LoopActions.time(date, timeZone)]
         if let glucose, glucose.isFinite { parts.append("glycémie \(LoopActions.number(glucose, digits: 0)) mg/dL") }
-        if let insulinOnBoard, insulinOnBoard.isFinite { parts.append("insuline active \(LoopActions.number(insulinOnBoard)) U") }
+        if let insulinOnBoard, insulinOnBoard.isFinite { parts.append("insuline active \(LoopActions.number(insulinOnBoard > 0 ? insulinOnBoard : 0)) U") } // v100, point 6 : jamais négative à l'écran
         // Correction calculée : la raison technique (« Gluciprote X U, Loop Y U… ») reste au journal (`reason`), pas à l'écran.
         var text = parts.joined(separator: " · ") + (kind == .correction ? "" : ". " + reason)
         if simulated && ![.basalProposed, .basalApplied, .basalCancelled].contains(kind) {

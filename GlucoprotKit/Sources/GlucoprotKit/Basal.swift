@@ -2,8 +2,8 @@ import SwiftUI
 import UserNotifications
 
 /// Tranche du profil de basale : débit programmé à partir d'une heure, jusqu'à la tranche suivante.
-struct BasalSegment: Identifiable, Codable, Hashable {
-    var id = UUID()
+public struct BasalSegment: Identifiable, Codable, Hashable {
+    public internal(set) var id = UUID()
     /// Minutes depuis minuit, par pas de 30 min.
     var startMinutes: Int
     var unitsPerHour: Double

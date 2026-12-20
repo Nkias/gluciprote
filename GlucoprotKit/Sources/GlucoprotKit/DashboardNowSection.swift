@@ -7,6 +7,8 @@ struct DashboardNowSection: View {
     let live: DashboardLive
 
     private static let dash = "—"
+    /// Titres des cartes : en gras, un cran plus grands que le défaut.
+    private static let tileTitleFont = Font.subheadline.bold()
     /// Mesure au plus de cet âge pour être « la glycémie actuelle ».
     private static let freshReading: TimeInterval = 20 * 60
     /// Écart maximal entre l'injection et la mesure retenue pour « la glycémie à cette heure ».
@@ -40,19 +42,41 @@ struct DashboardNowSection: View {
     private var glucoseRow: some View {
         let last = sensor.last.flatMap { live.now.timeIntervalSince($0.date) <= Self.freshReading ? $0 : nil }
         let band = Self.glucoseBand(value: last.map { $0.value(in: unit) }, low: settings.rangeLow, high: settings.rangeHigh)
-        return HStack(alignment: .firstTextBaseline) {
-            Text(last.map { $0.value(in: unit).fr(unit.fractionDigits) } ?? Self.dash)
-                .font(.system(size: 52, weight: .bold, design: .rounded))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(unit.label).font(.subheadline).foregroundStyle(band == nil ? Color.secondary : Color.white)
-                Text(last.map { trendText(sensor) + " · " + age($0.date) } ?? Self.dash)
-                    .font(.footnote).foregroundStyle(band == nil ? Color.secondary : Color.white)
-            }
+        let subdued = band == nil ? Color.secondary : Color.white
+        return HStack(alignment: .top) {
+            glucoseLeft(last, subdued: subdued)
             Spacer()
+            dayRangeRight(subdued: subdued)
         }
         .foregroundStyle(band == nil ? Color.primary : Color.white)
         .padding(band == nil ? 0 : 10)
         .background(band.map { Self.bandColor($0) } ?? Color.clear, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// À gauche : le chiffre et l'unité, la flèche et « il y a N min » en dessous.
+    private func glucoseLeft(_ last: GlucoseReading?, subdued: Color) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(last.map { $0.value(in: unit).fr(unit.fractionDigits) } ?? Self.dash)
+                    .font(.system(size: 52, weight: .bold, design: .rounded))
+                Text(unit.label).font(.subheadline).foregroundStyle(subdued)
+            }
+            Text(last.map { trendText(sensor) + " · " + age($0.date) } ?? Self.dash)
+                .font(.footnote).foregroundStyle(subdued)
+        }
+    }
+
+    /// À droite, en miroir : le pourcentage de temps dans la cible d'aujourd'hui (même taille que la glycémie) et
+    /// « Dans la cible » en dessous. Toujours celui d'aujourd'hui, même quand on regarde une période passée.
+    private func dayRangeRight(subdued: Color) -> some View {
+        let percent = DashboardSummary.dayTimeInRange(now: live.now, calendar: .current, glucose: store.glucoseReadings)
+        return VStack(alignment: .trailing, spacing: 0) {
+            Text(percent.map { "\($0.fr(0))%" } ?? Self.dash)
+                .font(.system(size: 52, weight: .bold, design: .rounded))
+                .minimumScaleFactor(0.6)
+                .lineLimit(1)
+            Text("Dans la cible").font(.subheadline).foregroundStyle(subdued)
+        }
     }
 
     /// Classement de la glycémie par rapport à la cible (mêmes bornes que la pastille du Repas) ; nil sans mesure.
@@ -96,14 +120,14 @@ struct DashboardNowSection: View {
     }
 
     private var insulinTile: some View {
-        StatTile(title: "Insuline active", value: live.insulinOnBoard.map { "\($0.fr(2)) U" } ?? Self.dash,
-                 foreground: Theme.neutral, background: Theme.neutralSoft)
+        StatTile(title: "Insuline active", value: live.insulinOnBoard.map { "\(ActiveInsulinDisplay.shown($0).fr(2)) U" } ?? Self.dash,
+                 foreground: Theme.neutral, background: Theme.neutralSoft, titleFont: Self.tileTitleFont)
     }
 
     private var carbsTile: some View {
         let grams = Self.activeCarbs(meals: store.insulinMeals, at: live.now)
         return StatTile(title: "Glucides actifs", value: grams.map { "\($0.fr(0)) g" } ?? Self.dash,
-                        foreground: Theme.carbs, background: Theme.carbsSoft)
+                        foreground: Theme.carbs, background: Theme.carbsSoft, titleFont: Self.tileTitleFont)
     }
 
     /// Glucides actifs : nil (« — ») sans aucun repas connu, 0 seulement quand des repas existent et sont absorbés.
@@ -116,8 +140,9 @@ struct DashboardNowSection: View {
         let detail = lastBolus.map { bolus in
             "\(bolus.start.formatted(date: .omitted, time: .shortened)) · \(glucoseAt(bolus.start))"
         } ?? Self.dash
-        return StatTile(title: "Dernière injection", value: lastBolus.map { "\($0.units.fr(2)) U" } ?? Self.dash,
-                        detail: detail, foreground: Theme.neutral, background: Theme.neutralSoft)
+        return StatTile(title: "Bolus : dernière injection", value: lastBolus.map { "\($0.units.fr(2)) U" } ?? Self.dash,
+                        detail: detail, foreground: Theme.neutral, background: Theme.neutralSoft,
+                        titleFont: Self.tileTitleFont)
     }
 
     /// Glycémie de la mesure la plus proche de l'injection, « — » sans mesure à moins de 15 min.
@@ -135,7 +160,8 @@ struct DashboardNowSection: View {
         let device = live.device
         return StatTile(title: "Basale active", value: device?.activeBasalRate.map { "\($0.fr(2)) U/h" } ?? Self.dash,
                         detail: "Programmée : " + (device?.scheduledBasalRate.map { "\($0.fr(2)) U/h" } ?? Self.dash),
-                        foreground: Theme.neutral, background: Theme.neutralSoft)
+                        foreground: Theme.neutral, background: Theme.neutralSoft, titleFont: Self.tileTitleFont,
+                        trailing: device?.activeBasalSince.map { $0.formatted(date: .omitted, time: .shortened) })
     }
 
     private var basalModeTile: some View {

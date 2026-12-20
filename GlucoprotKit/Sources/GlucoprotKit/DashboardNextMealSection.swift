@@ -24,12 +24,17 @@ struct DashboardNextMealSection: View {
         return NextMealForecast.make(meal: meal, forecast: curve, settings: settings)
     }
 
+    /// Repas passé ou en cours, écrit en haut du graphe.
+    private var pastMoment: MealMoment? {
+        NextMealForecast.pastMeal(habits: loop?.preBolusHabits(now: live.now) ?? [], meals: store.meals, settings: settings, now: live.now)
+    }
+
     var body: some View {
         Section {
             if let forecast {
                 picker(forecast.meal)
                 MealForecastChart(forecast: forecast, past: ForecastWindow.pastPoints(store.glucoseReadings, now: live.now, unit: settings.glucoseUnit),
-                                  settings: settings, now: live.now)
+                                  settings: settings, now: live.now, pastMoment: pastMoment)
                     .frame(height: 230)
                 Text(forecast.sentence).font(.footnote).foregroundStyle(.secondary)
                 if forecast.curves == nil {
@@ -77,6 +82,8 @@ struct MealForecastChart: View {
     let past: [GlucoseForecast.Point]
     let settings: Settings
     let now: Date
+    /// Repas passé ou en cours, écrit en haut du graphe ; nil : rien.
+    var pastMoment: MealMoment?
 
     private var axis: MealChartAxis { MealChartAxis(now: now, mealTime: forecast.meal.time) }
 
@@ -98,14 +105,23 @@ struct MealForecastChart: View {
         .chartXAxis(.hidden)
         .chartForegroundStyleScale(["Capteur": Theme.neutral, "Avec la dose habituelle": Theme.accent, "Sans dose": Theme.warning])
         .chartLegend(position: .bottom)
+        .overlay(alignment: .topLeading) { pastLabel }
     }
 
-    /// Un seul trait vertical avec son étiquette : celui du repas sélectionné. L'étiquette reste dans le graphe.
+    /// Repas passé ou en cours, en haut à gauche, en blanc (couleur primaire : blanche en mode sombre).
+    @ViewBuilder
+    private var pastLabel: some View {
+        if let pastMoment {
+            Text(pastMoment.label).font(.caption2.bold()).foregroundStyle(Color.primary)
+        }
+    }
+
+    /// Un seul trait vertical avec son étiquette en bas du graphe : celui du repas à venir sélectionné.
     @ChartContentBuilder
     private var mealRule: some ChartContent {
         RuleMark(x: .value("Repas", MealChartAxis.gap))
             .foregroundStyle(Theme.carbs.opacity(0.6))
-            .annotation(position: .top, alignment: .center, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
+            .annotation(position: .bottom, alignment: .center, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
                 Text(forecast.meal.moment.label).font(.caption2).foregroundStyle(Theme.carbs)
             }
     }

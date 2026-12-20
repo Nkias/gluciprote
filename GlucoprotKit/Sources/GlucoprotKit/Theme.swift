@@ -213,18 +213,34 @@ struct StatTile: View {
     let background: Color
     /// Pouls, calories brûlées ou mangées : icône devant l'intitulé.
     var icon: MetricIcon.Kind?
+    /// Police de l'intitulé (toujours en gras) ; plus grande sur le Dashboard.
+    var titleFont: Font = .caption.bold()
+    /// Texte à côté de la valeur (par exemple l'heure d'un changement), plus petit et atténué.
+    var trailing: String?
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            IconTitle(title: title, icon: icon)
-                .font(.caption.bold())
-                .foregroundStyle(foreground)
-                .lineLimit(1)
+    private var valueRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(value)
                 .font(.title2.bold())
                 .foregroundStyle(foreground)
                 .minimumScaleFactor(0.6)
                 .lineLimit(1)
+            if let trailing {
+                Text(trailing)
+                    .font(.caption)
+                    .foregroundStyle(foreground.opacity(0.8))
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            IconTitle(title: title, icon: icon)
+                .font(titleFont)
+                .foregroundStyle(foreground)
+                .lineLimit(1)
+            valueRow
             if let detail {
                 Text(detail)
                     .font(.caption)

@@ -96,6 +96,9 @@ struct MealEditor: View {
                 if isNew {
                     Section {
                         Toggle("Ajouter sans dose", isOn: $withoutDose)
+                        if !withoutDose && draft.carbs > 0 {
+                            MealHistoryContext(meals: store.meals, reference: draft.date, excluded: draft.id, editor: true)
+                        }
                     } footer: {
                         Text("Le repas reste dans le journal, les analyses et Santé, mais aucun glucide n'est envoyé à Loop et aucune dose n'est calculée. Sans ce choix, les glucides sont envoyés à Loop (sans insuline) ; ils remplacent ceux que l'application avait estimés pour le même repas, jamais ceux que tu as saisis.")
                     }

@@ -3,6 +3,45 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Le projet suit la numérotation
 sémantique à partir de la 1.0.0.
 
+## [1.3.0] : 2026-12-21
+
+**Expérimental, non certifié, sans garantie** : voir l'avertissement médical du [README](README.md). Cette version
+ne change aucune règle de calcul ni d'envoi d'insuline. Elle améliore surtout la lecture des alertes, des repas et
+de la pompe. Les nouvelles règles autour des repas détectés restent en simulation.
+
+### Ajouté
+- **Page unique des alertes** : seuils d'alerte et alertes programmées réunis sur une seule page, accessible depuis
+  l'accueil et le menu. Les seuils fixés dans le code sont affichés en lecture seule, avec leur origine.
+- **Lien de relecture des alertes** : les messages déjà couverts par une alerte de prévision active ne sont pas
+  affichés en double.
+- **Repas proches dans le journal** : à la saisie ou à la correction d'un repas, les repas enregistrés dans la même
+  fenêtre de temps sont affichés, pour décider entre corriger un repas existant et ajouter un nouvel apport.
+- **Revue de la pompe** : la vérification de la pompe sépare l'écart prioritaire, les écarts en attente de réponse
+  et l'historique. Une réponse n'est acceptée que pour un écart unique encore en attente.
+- **Contrat de données du repas détecté** : structure validée (origine, heure, glucides estimés, dose visée,
+  historique suffisant ou non) qui ne prescrit ni calcul, ni envoi, ni autorisation de dose.
+- **Tests de rejeu** : historique des repas, photos de repas, horaires d'import, sécurité hors repas, revue de la
+  pompe et cinq scénarios de la version, plus un schéma Xcode dédié.
+
+### Modifié
+- L'insuline active n'est jamais affichée en négatif (écran principal, Dashboard, activité en direct, widget et
+  montre). C'est une règle d'affichage seulement : les calculs gardent la valeur signée.
+- Carte « En ce moment » du Dashboard resserrée, avec le pourcentage dans la cible du jour, l'heure du dernier
+  changement de basale et la dernière injection.
+- L'interrupteur des alertes quitte le menu latéral pour la page des alertes.
+- Le texte des notifications de dose n'affiche plus d'insuline active négative.
+
+### Corrigé
+- Plusieurs tests de Loop (envoi des doses, algorithme, bolus simple, vérification de la pompe) ont été remis en
+  accord avec les protections de Gluciprote, sans assouplir ces protections.
+
+### Limites connues
+- Le toucher, la prise de vue réelle et la reprise avec une pompe et un capteur physiques n'ont pas été vérifiés
+  par les tests automatiques.
+- Les règles de traitement d'un repas détecté sans saisie ne sont pas activées : elles restent à documenter avec
+  l'équipe médicale avant toute activation.
+- Les tests unitaires de Gluciprote publiés ne couvrent que les fonctions de cette version et de la précédente.
+
 ## [1.2.0] : 2026-12-14
 
 **Expérimental, non certifié, sans garantie** : voir l'avertissement médical du [README](README.md). Cette version

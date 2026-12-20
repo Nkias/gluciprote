@@ -122,14 +122,20 @@ enum FreshFoods {
     }()
 
     /// Le fichier est dans l'app (Gluciprote) ou dans le paquet de ressources de GlucoprotKit (dans Loop).
+    /// Le second passage, sur le paquet qui contient ce code, ne sert que hors application (tests du paquet) :
+    /// dans Loop, ce paquet est l'application elle-même, déjà vue au premier passage.
     private static func catalogURL() -> URL? {
-        if let url = Bundle.main.url(forResource: "ciqual-frais", withExtension: "json") { return url }
-        let bundles = Bundle.main.urls(forResourcesWithExtension: "bundle", subdirectory: nil) ?? []
-        for bundleURL in bundles {
-            if let url = Bundle(url: bundleURL)?.url(forResource: "ciqual-frais", withExtension: "json") { return url }
+        for host in [Bundle.main, Bundle(for: CatalogToken.self)] {
+            if let url = host.url(forResource: "ciqual-frais", withExtension: "json") { return url }
+            let bundles = host.urls(forResourcesWithExtension: "bundle", subdirectory: nil) ?? []
+            for bundleURL in bundles {
+                if let url = Bundle(url: bundleURL)?.url(forResource: "ciqual-frais", withExtension: "json") { return url }
+            }
         }
         return nil
     }
+
+    private final class CatalogToken {}
 
     static var all: [CiqualFood] { catalog?.foods ?? [] }
 

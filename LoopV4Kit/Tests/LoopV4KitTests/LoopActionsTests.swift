@@ -32,6 +32,16 @@ final class LoopActionsTests: XCTestCase {
         XCTAssertFalse(actions[0].hasSound)
     }
 
+    /// v100, point 6 : une insuline active négative (basale coupée) s'écrit 0 dans le texte de la notification.
+    func testNegativeInsulinOnBoardShowsZeroInBody() {
+        let negative = GhostDecision(date: now, correctionUnits: 0.4, mealUnits: 0, locks: [], detectedMeal: nil,
+                                     reason: "raison", realBolusUnits: 0, glucose: 210, insulinOnBoard: -0.88)
+        let action = LoopActions.derive(negative, previous: nil, mode: .semiClosed, simulated: true)[0]
+        let body = action.body(timeZone: TimeZone(identifier: "Europe/Paris")!)
+        XCTAssertTrue(body.contains("insuline active 0"))
+        XCTAssertFalse(body.contains("insuline active -"))
+    }
+
     func testRealInjectionRings() {
         let action = LoopActions.derive(decision(correction: 0.4), previous: nil, mode: .semiClosed, simulated: false)[0]
         XCTAssertEqual(action.title, "Correction de 0,4 U")

@@ -11,6 +11,7 @@ public final class PumpCheckCommands: @unchecked Sendable {
 
     /// Confirmation d'une correction « moins » (identifiant de l'écart).
     public var confirm: ((String) -> Void)?
+    public var decline: ((String) -> Void)?
     /// « Annuler la correction » (identifiant de l'écart).
     public var undo: ((String) -> Void)?
     /// Patch en cours, nil si inconnu.

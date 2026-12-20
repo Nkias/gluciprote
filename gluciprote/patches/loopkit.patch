@@ -410,6 +410,186 @@ index c887323c75c40bcf2582c211f0e99290559a1545..c0b9ef1ef5161487f2545c66c0b72782
  
                  // Sum effects over pertinent ISF timeline segments
                  let isfSegments = insulinSensitivityTimeline.filterDateRange(lastDate, date)
+diff --git a/LoopKit/LoopAlgorithm/LoopAlgorithm.swift b/LoopKit/LoopAlgorithm/LoopAlgorithm.swift
+index ea4f253c0bf481b1873edf6905cf5a641c1c5787..495710b6cf963e1ed34dc82edccc0091eb751048 100644
+--- a/LoopKit/LoopAlgorithm/LoopAlgorithm.swift
++++ b/LoopKit/LoopAlgorithm/LoopAlgorithm.swift
+@@ -53,6 +53,10 @@ public struct DoseRecommendation: Equatable {
+ }
+ 
+ public actor LoopAlgorithm {
++    #if targetEnvironment(simulator)
++    // Témoin de test local à la tâche. Aucune modification du fournisseur par défaut.
++    @TaskLocal public static var replayModel: ExponentialInsulinModel?
++    #endif
+ 
+     public typealias InputType = LoopPredictionInput
+     public typealias OutputType = LoopPrediction
+@@ -79,7 +83,11 @@ public actor LoopAlgorithm {
+ 
+         let start = startDate ?? latestGlucose.startDate
+ 
++        #if targetEnvironment(simulator)
++        let insulinModelProvider = PresetInsulinModelProvider(defaultRapidActingModel: replayModel)
++        #else
+         let insulinModelProvider = PresetInsulinModelProvider(defaultRapidActingModel: nil)
++        #endif
+ 
+         let settings = input.settings
+ 
+diff --git a/LoopKitTests/Charts/PredictedGlucoseChartTests.swift b/LoopKitTests/Charts/PredictedGlucoseChartTests.swift
+index 50e543cbb62399c179ca9d46c322f9e267ac3944..17b61efc908bd08a7646d84b3fe0acabd4a7894e 100644
+--- a/LoopKitTests/Charts/PredictedGlucoseChartTests.swift
++++ b/LoopKitTests/Charts/PredictedGlucoseChartTests.swift
+@@ -14,23 +14,24 @@ import SwiftCharts
+ 
+ class PredictedGlucoseChartTests: XCTestCase {
+ 
++    private let glucoseUnit = HKUnit(from: "mg/dL")
+     private let yAxisStepSizeMGDL: Double = 40
+     
+     func testClampingPredictedGlucoseValues40To400() {
+         let glucoseValues = [
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 40), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 120), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 250), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 400), startDate: Date())
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 40), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 120), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 250), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 400), startDate: Date())
+         ]
+         let predictedGlucoseValues =  [
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 0), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 40), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 280), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 380), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 400), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 480), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 580), startDate: Date())
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 0), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 40), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 280), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 380), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 400), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 480), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 580), startDate: Date())
+         ]
+         let predictedGlucoseChart = PredictedGlucoseChart(predictedGlucoseBounds: .default,
+                                                           yAxisStepSizeMGDLOverride: yAxisStepSizeMGDL)
+@@ -49,20 +50,20 @@ class PredictedGlucoseChartTests: XCTestCase {
+     func testClampingPredictedGlucoseValues40To600() {
+         // the max expected value is 600, but the y-axis will go to 680 due to the step size
+         let glucoseValues = [
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 40), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 120), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 350), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 480), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 600), startDate: Date())
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 40), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 120), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 350), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 480), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 600), startDate: Date())
+         ]
+         let predictedGlucoseValues =  [
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 0), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 40), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 300), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 450), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 600), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 750), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 1000), startDate: Date())
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 0), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 40), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 300), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 450), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 600), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 750), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 1000), startDate: Date())
+         ]
+         let predictedGlucoseChart = PredictedGlucoseChart(predictedGlucoseBounds: .default,
+                                                           yAxisStepSizeMGDLOverride: yAxisStepSizeMGDL)
+@@ -80,19 +81,19 @@ class PredictedGlucoseChartTests: XCTestCase {
+ 
+     func testClampingPredictedGlucoseValues0To400() {
+         let glucoseValues = [
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 0), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 120), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 250), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 400), startDate: Date())
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 0), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 120), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 250), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 400), startDate: Date())
+         ]
+         let predictedGlucoseValues =  [
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: -100), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 0), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 100), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 380), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 400), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 480), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 580), startDate: Date())
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: -100), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 0), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 100), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 380), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 400), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 480), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 580), startDate: Date())
+         ]
+         let predictedGlucoseChart = PredictedGlucoseChart(predictedGlucoseBounds: .default,
+                                                           yAxisStepSizeMGDLOverride: yAxisStepSizeMGDL)
+@@ -110,20 +111,20 @@ class PredictedGlucoseChartTests: XCTestCase {
+     
+     func testClampingPredictedGlucoseValues0To600() {
+         let glucoseValues = [
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 0), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 120), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 350), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 480), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 600), startDate: Date())
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 0), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 120), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 350), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 480), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 600), startDate: Date())
+         ]
+         let predictedGlucoseValues =  [
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: -100), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 0), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 150), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 350), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 600), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 750), startDate: Date()),
+-            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 1000), startDate: Date())
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: -100), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 0), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 150), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 350), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 600), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 750), startDate: Date()),
++            GlucoseValueTestable(quantity: HKQuantity(unit: glucoseUnit, doubleValue: 1000), startDate: Date())
+         ]
+         let predictedGlucoseChart = PredictedGlucoseChart(predictedGlucoseBounds: .default,
+                                                           yAxisStepSizeMGDLOverride: yAxisStepSizeMGDL)
+diff --git a/LoopKitTests/CorrectionRangeOverridesTests.swift b/LoopKitTests/CorrectionRangeOverridesTests.swift
+index 66f819758e0d1087415067900158d88c9f25e989..2a2d19c19280ddf03b5cd49dee967fbf8cc7f8fb 100644
+--- a/LoopKitTests/CorrectionRangeOverridesTests.swift
++++ b/LoopKitTests/CorrectionRangeOverridesTests.swift
+@@ -73,8 +73,9 @@ class CorrectionRangeOverridesTests: XCTestCase {
+     }
+ 
+     func testPresetTitle() throws {
+-        XCTAssertEqual(CorrectionRangeOverrides.Preset.preMeal.title, "Pre-Meal")
+-        XCTAssertEqual(CorrectionRangeOverrides.Preset.workout.title, "Workout")
++        let french = Locale.preferredLanguages.first?.hasPrefix("fr") == true
++        XCTAssertEqual(CorrectionRangeOverrides.Preset.preMeal.title, french ? "Pré-Repas" : "Pre-Meal")
++        XCTAssertEqual(CorrectionRangeOverrides.Preset.workout.title, french ? "Exercice" : "Workout")
+     }
+ 
+     func testPresetTherapySettings() throws {
 diff --git a/LoopKitTests/DoseStoreTests.swift b/LoopKitTests/DoseStoreTests.swift
 index 7417c4b487303d6467809af079d446cb269c6c85..26de4c55b60308dcd2a1f58662d87d015be92795 100644
 --- a/LoopKitTests/DoseStoreTests.swift
@@ -579,6 +759,80 @@ index 290ac9b2e94b28b5fd3131f82c048959f474ad6f..b3245f77e612624a3af05da1e8211808
 +                                       peakActivityTime: preset.peakActivity, delay: preset.delay)
 +    }
 +}
+diff --git a/LoopKitTests/QuantityFormatterTests.swift b/LoopKitTests/QuantityFormatterTests.swift
+index b54c0bf5a6171403fcfd8d20684a4aff92a37467..88e846d8112047ef4d920d70481d0d8e40a61e4a 100644
+--- a/LoopKitTests/QuantityFormatterTests.swift
++++ b/LoopKitTests/QuantityFormatterTests.swift
+@@ -13,6 +13,11 @@ class QuantityFormatterTests: XCTestCase {
+ 
+     var formatter: QuantityFormatter!
+ 
++    // Les libellés de LoopKit suivent la langue de l’application, même si les nombres ont une locale imposée.
++    private func unitText(_ english: String, _ french: String) -> String {
++        Locale.preferredLanguages.first?.hasPrefix("fr") == true ? french : english
++    }
++
+     func setFormatter(for unit: HKUnit) {
+         formatter = QuantityFormatter(for: unit)
+         formatter.locale = Locale(identifier: "en_US")
+@@ -34,28 +39,28 @@ class QuantityFormatterTests: XCTestCase {
+ 
+         formatter.unitStyle = .long
+ 
+-        XCTAssertEqual("Units", formatter.localizedUnitStringWithPlurality())
+-        XCTAssertEqual("10 Units", formatter.string(from: HKQuantity(unit: unit, doubleValue: 10))!)
++        XCTAssertEqual(unitText("Units", "Unités"), formatter.localizedUnitStringWithPlurality())
++        XCTAssertEqual(unitText("10 Units", "10 Unités"), formatter.string(from: HKQuantity(unit: unit, doubleValue: 10))!)
+     }
+ 
+     func testInsulinRates() {
+         let unit = HKUnit.internationalUnit().unitDivided(by: .hour())
+         setFormatter(for: unit)
+ 
+-        XCTAssertEqual("U/hr", formatter.localizedUnitStringWithPlurality())
+-        XCTAssertEqual("10 U/hr", formatter.string(from: HKQuantity(unit: unit, doubleValue: 10))!)
++        XCTAssertEqual(unitText("U/hr", "U/h"), formatter.localizedUnitStringWithPlurality())
++        XCTAssertEqual(unitText("10 U/hr", "10 U/h"), formatter.string(from: HKQuantity(unit: unit, doubleValue: 10))!)
+ 
+         formatter.unitStyle = .short
+ 
+-        XCTAssertEqual("U/hr", formatter.localizedUnitStringWithPlurality())
+-        XCTAssertEqual("10U/hr", formatter.string(from: HKQuantity(unit: unit, doubleValue: 10))!)
++        XCTAssertEqual(unitText("U/hr", "U/h"), formatter.localizedUnitStringWithPlurality())
++        XCTAssertEqual(unitText("10U/hr", "10U/h"), formatter.string(from: HKQuantity(unit: unit, doubleValue: 10))!)
+ 
+         formatter.unitStyle = .long
+ 
+-        XCTAssertEqual("Units/hour", formatter.localizedUnitStringWithPlurality())
+-        XCTAssertEqual("10 Units/hour", formatter.string(from: HKQuantity(unit: unit, doubleValue: 10))!)
++        XCTAssertEqual(unitText("Units/hour", "unités / heure"), formatter.localizedUnitStringWithPlurality())
++        XCTAssertEqual(unitText("10 Units/hour", "10 unités / heure"), formatter.string(from: HKQuantity(unit: unit, doubleValue: 10))!)
+ 
+-        XCTAssertEqual("1 Unit/hour", formatter.string(from: HKQuantity(unit: unit, doubleValue: 1))!)
++        XCTAssertEqual(unitText("1 Unit/hour", "1 unité / heure"), formatter.string(from: HKQuantity(unit: unit, doubleValue: 1))!)
+     }
+ 
+     func testCarbs() {
+@@ -72,7 +77,7 @@ class QuantityFormatterTests: XCTestCase {
+ 
+         formatter.unitStyle = .long
+ 
+-        XCTAssertEqual("grams", formatter.localizedUnitStringWithPlurality())
++        XCTAssertEqual(unitText("grams", "grammes"), formatter.localizedUnitStringWithPlurality())
+         XCTAssertEqual("10 grams", formatter.string(from: HKQuantity(unit: unit, doubleValue: 10))!)
+         XCTAssertEqual("0 grams", formatter.string(from: HKQuantity(unit: unit, doubleValue: 0))!)
+         XCTAssertEqual("1 gram", formatter.string(from: HKQuantity(unit: unit, doubleValue: 1))!)
+@@ -154,8 +159,8 @@ class QuantityFormatterTests: XCTestCase {
+         formatter.unitStyle = .short
+         XCTAssertEqual("10\(String.wordJoiner)U", formatter.string(from: HKQuantity(unit: HKUnit.internationalUnit(), doubleValue: 10))!)
+         formatter.unitStyle = .long
+-        XCTAssertEqual("Units", formatter.localizedUnitStringWithPlurality())
+-        XCTAssertEqual("10 Units", formatter.string(from: HKQuantity(unit: HKUnit.internationalUnit(), doubleValue: 10))!)
++        XCTAssertEqual(unitText("Units", "Unités"), formatter.localizedUnitStringWithPlurality())
++        XCTAssertEqual(unitText("10 Units", "10 Unités"), formatter.string(from: HKQuantity(unit: HKUnit.internationalUnit(), doubleValue: 10))!)
+         
+         formatter.unitStyle = .medium
+         setFormatter(for: HKUnit.milligramsPerDeciliter)
 diff --git a/LoopKitUI/Charts/DoseChart.swift b/LoopKitUI/Charts/DoseChart.swift
 index ad30019d98af9875ca57d4eb3cb49dd089102a6e..ab4279373467b1d0985e63c6ccd93df82dd8e80a 100644
 --- a/LoopKitUI/Charts/DoseChart.swift

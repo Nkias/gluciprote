@@ -1,5 +1,5 @@
 diff --git a/Loop Status Extension/StatusViewController.swift b/Loop Status Extension/StatusViewController.swift
-index e3c57a98d9977a511966062dc9cfefe6dd23324e..6f4e4d2f285761c56ef67362d4c39381a9cce2bb 100644
+index e3c57a98d9977a511966062dc9cfefe6dd23324e..d5b3a1b9c3fb2e8b7e1c5ae5b6a9cb98e0280b32 100644
 --- a/Loop Status Extension/StatusViewController.swift	
 +++ b/Loop Status Extension/StatusViewController.swift	
 @@ -89,10 +89,18 @@ class StatusViewController: UIViewController, NCWidgetProviding {
@@ -23,6 +23,15 @@ index e3c57a98d9977a511966062dc9cfefe6dd23324e..6f4e4d2f285761c56ef67362d4c39381
          basalProfile: settingsStore.latestSettings?.basalRateSchedule,
          insulinSensitivitySchedule: settingsStore.latestSettings?.insulinSensitivitySchedule,
          provenanceIdentifier: HKSource.default().bundleIdentifier
+@@ -257,7 +265,7 @@ class StatusViewController: UIViewController, NCWidgetProviding {
+             }()
+ 
+             if let activeInsulin = activeInsulin,
+-                let valueStr = insulinFormatter.string(from: activeInsulin)
++                let valueStr = insulinFormatter.string(from: activeInsulin > 0 ? activeInsulin : 0) // Gluciprote v100 point 6 : jamais négative à l'écran (règle d'ActiveInsulinDisplay, GlucoprotKit)
+             {
+                 self.activeInsulinAmountLabel.text = String(format: NSLocalizedString("%1$@ U", comment: "The subtitle format describing units of active insulin. (1: localized insulin value description)"), valueStr)
+             } else {
 diff --git a/Loop Widget Extension/Controls/AnnouncedMealControl.swift b/Loop Widget Extension/Controls/AnnouncedMealControl.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..20c34b718c312cdf8a25a8106b1aee72b8690e99
@@ -781,7 +790,7 @@ index 0000000000000000000000000000000000000000..d2559381e613b51eec762ba063e11d75
 +// Animation des icônes de l'îlot dynamique et de l'écran verrouillé.
 +//
 +// Fichier en SwiftUI seul, compilé dans l'app, dans l'extension de Gluciprote et, recopié tel quel par
-+// `outils/sync-glucoprot.sh`, dans l'extension de Loop (qui ne compile pas GlucoprotKit). Ne rien y ajouter
++// le script de synchronisation, dans l'extension de Loop (qui ne compile pas GlucoprotKit). Ne rien y ajouter
 +// qui dépende d'un autre fichier.
 +//
 +// Ce que WidgetKit joue vraiment (doc Apple « Animating data updates in widgets and Live Activities », iOS 17+) :
@@ -1251,7 +1260,7 @@ index f87c2b89ffae6fa558788668b94db830c8b79cdd..05be2a5702ecba8c0147cb043ffcd20d
      }
  }
 diff --git a/Loop.xcodeproj/project.pbxproj b/Loop.xcodeproj/project.pbxproj
-index 8f8f9dce0990feee9b2cc19107d8ea617cfb2ad3..47d9d1ac816135d35c88c6021ad1c7fd08cedbc3 100644
+index 8f8f9dce0990feee9b2cc19107d8ea617cfb2ad3..cfc87bed93397a61fdbc80aa2abfc558cac8d0a4 100644
 --- a/Loop.xcodeproj/project.pbxproj
 +++ b/Loop.xcodeproj/project.pbxproj
 @@ -69,6 +69,12 @@
@@ -1579,7 +1588,23 @@ index 8f8f9dce0990feee9b2cc19107d8ea617cfb2ad3..47d9d1ac816135d35c88c6021ad1c7fd
  				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
  				ASSETCATALOG_COMPILER_APPICON_NAME = "$(APPICON_NAME)";
  				CODE_SIGN_ENTITLEMENTS = "$(LOOP_ENTITLEMENTS)";
-@@ -4990,6 +5108,17 @@
+@@ -4697,6 +4815,7 @@
+ 				BUNDLE_LOADER = "$(TEST_HOST)";
+ 				DEVELOPMENT_TEAM = "$(LOOP_DEVELOPMENT_TEAM)";
+ 				INFOPLIST_FILE = LoopTests/Info.plist;
++				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+@@ -4716,6 +4835,7 @@
+ 				BUNDLE_LOADER = "$(TEST_HOST)";
+ 				DEVELOPMENT_TEAM = "$(LOOP_DEVELOPMENT_TEAM)";
+ 				INFOPLIST_FILE = LoopTests/Info.plist;
++				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+@@ -4990,6 +5110,17 @@
  		};
  /* End XCConfigurationList section */
  
@@ -1597,7 +1622,7 @@ index 8f8f9dce0990feee9b2cc19107d8ea617cfb2ad3..47d9d1ac816135d35c88c6021ad1c7fd
  /* Begin XCRemoteSwiftPackageReference section */
  		C1735B1C2A0809830082BB8A /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
  			isa = XCRemoteSwiftPackageReference;
-@@ -5018,6 +5147,16 @@
+@@ -5018,6 +5149,16 @@
  /* End XCRemoteSwiftPackageReference section */
  
  /* Begin XCSwiftPackageProductDependency section */
@@ -2214,7 +2239,7 @@ index 0000000000000000000000000000000000000000..6d10137aacdd8d1a71d969956a1024b0
 +//  Loop
 +//
 +//  Loop v4 : dose proposée à valider. Semi-fermée : dose de repas, et TOUTE correction de l'algorithme choisi dans
-+//  Réglages (décision de conception, 5 U au plus par proposition) ; fermée : correction au-delà de la
++//  Réglages (décision du 19/11/2026, 5 U au plus par proposition) ; fermée : correction au-delà de la
 +//  limite de validation. Une carte sur l'écran principal et une notification « Valider » / « Refuser ».
 +//
 +//  La pompe ne parle qu'à un seul appareil.
@@ -2872,7 +2897,7 @@ index 0000000000000000000000000000000000000000..6d10137aacdd8d1a71d969956a1024b0
 +
 +    // MARK: - Dose de repas (repas saisi, ou estimée à l'heure du repas)
 +
-+    /// Décision de conception : en fermée, dose envoyée seule avec les verrous habituels.
++    /// Décision du 06/12/2026 : en fermée, dose envoyée seule avec les verrous habituels.
 +    /// En semi-fermée, dose proposée à valider, comme avant. `units` : dose calculée
 +    /// par Gluciprote (glucides ÷ ratio + correction − insuline active). Rien en boucle ouverte. Si Loop n'a pas
 +    /// tourné depuis moins de 10 min ou qu'un verrou l'empêche, la dose attend la prochaine boucle (30 min au plus).
@@ -4244,7 +4269,7 @@ index 0000000000000000000000000000000000000000..6d10137aacdd8d1a71d969956a1024b0
 +    }
 +}
 +
-+// MARK: - Repas automatique (protocole validé en conception, `AutoMealDosing`)
++// MARK: - Repas automatique (protocole validé le 29/11/2026, `AutoMealDosing`)
 +//
 +// Fermée : Loop envoie lui-même la dose estimée du repas habituel, en plusieurs fois. Semi-fermée : même déroulé,
 +// chaque envoi est une proposition à valider. Avant chaque envoi : tous les verrous (sauf glycémie sous 120 : la
@@ -5312,7 +5337,7 @@ index 0000000000000000000000000000000000000000..6d10137aacdd8d1a71d969956a1024b0
 +        }
 +    }
 +
-+    // MARK: « Envoyer le reste » (validé en conception)
++    // MARK: « Envoyer le reste » (validé le 01/12/2026)
 +
 +    /// Repas automatique dont le reste peut être envoyé : commencé il y a moins de 3 h, pas clos par un repas saisi,
 +    /// un bolus de l'utilisateur ou un reste déjà envoyé. nil sinon. Lu depuis le fil principal (carte de Loop).
@@ -5598,7 +5623,7 @@ index 0000000000000000000000000000000000000000..6d10137aacdd8d1a71d969956a1024b0
 +            },
 +            blockedReason: { [weak self] in
 +                // Reste de repas en attente de la pompe : l'envoi du plan est reporté (rattrapé sur le suivant).
-+                // Un autre bolus (manuel, correction, repas) ne fait plus sauter le créneau (règle 3 retenue).
++                // Un autre bolus (manuel, correction, repas) ne fait plus sauter le créneau (règle 3 retenue, 14/12).
 +                guard let self else { return nil }
 +                if self.state.pendingRemainder != nil || self.state.remainderIntent != nil {
 +                    return "un envoi du reste d'un repas est en attente"
@@ -5644,7 +5669,7 @@ index 0000000000000000000000000000000000000000..6d10137aacdd8d1a71d969956a1024b0
 +    /// « Annuler tous les bolus » (hors plan) : intention de reste de repas (semi-fermée) et sa proposition, repas automatique
 +    /// encore actif (plus aucune partie ni reste ne partira). Un reste DÉJÀ admis ou transmis à la pompe n'est pas retiré :
 +    /// son résultat reste suivi (sa réserve compte dans l'insuline active), annuler à l'aveugle risquerait une dose non comptée.
-+    /// Périmètre (décision de conception) : uniquement l'insuline qui reste à envoyer. Aucun glucide touché (estimation du repas, saisies),
++    /// Périmètre (14/12) : uniquement l'insuline qui reste à envoyer. Aucun glucide touché (estimation du repas, saisies),
 +    /// rien retiré de l'insuline délivrée : endAutoMeal ne fait que marquer l'épisode terminé, sans retirer de glucides (contrairement à
 +    /// removeAnnouncedCarbs de « Je ne mange pas »). Le repas oublié (LateMealDelivery) n'envoie jamais d'insuline : non touché.
 +    /// La boucle n'est pas modifiée.
@@ -7305,7 +7330,7 @@ index 0000000000000000000000000000000000000000..e4f524c83686e450d41a5fc63c546310
 +        let decision = GhostEngine.run(input, journal: journal, settings: AlgorithmSettingsStore().current,
 +                                       mode: pilots ? .live : .ghost, rules: rules, dosesKnownToLoop: pilots)
 +        // Part automatique de la décision : la correction seule, envoyée par le chemin de Loop, en boucle FERMÉE
-+        // seulement. En semi-fermée (décision de conception), aucune correction ne part seule : elle est
++        // seulement. En semi-fermée (décision du 19/11/2026), aucune correction ne part seule : elle est
 +        // proposée à valider, comme les doses de repas, par BolusProposalCenter.
 +        // Bolus automatiques interdits (26/11/2026) : la correction est alors proposée à valider (BolusProposalCenter).
 +        if AutomaticBolus.allowed, pilots, rules.mode == .closed, !decision.needsValidation {
@@ -8317,10 +8342,10 @@ index 0000000000000000000000000000000000000000..dea45cd577f16122356e05f6a16ccb40
 +}
 diff --git a/Loop/Managers/GlucoprotLoopConnector.swift b/Loop/Managers/GlucoprotLoopConnector.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..419a219347dfdab22fe97b84a8802956f82d26b9
+index 0000000000000000000000000000000000000000..baa19282141f6a8affeea391d418dd1680539d45
 --- /dev/null
 +++ b/Loop/Managers/GlucoprotLoopConnector.swift
-@@ -0,0 +1,2133 @@
+@@ -0,0 +1,2174 @@
 +//
 +//  GlucoprotLoopConnector.swift
 +//  Loop
@@ -8876,6 +8901,32 @@ index 0000000000000000000000000000000000000000..419a219347dfdab22fe97b84a8802956
 +    }
 +    func unmuteAlerts() { AlertsMuteStore().unmute() }
 +
++    /// Règles de la garde anti-hypo en lecture dans Alertes › Alertes programmées : valeurs lues dans `HypoGuard`.
++    var hypoGuardRules: [HypoGuardRuleLine] {
++        let minutes = { (seconds: TimeInterval) in Int(seconds / 60) }
++        return [
++            HypoGuardRuleLine(title: "hypoglycémie",
++                              detail: "Glycémie sous \(Int(HypoGuard.urgentLow)) mg/dL : alarme et coupure de la basale 1 h."),
++            HypoGuardRuleLine(title: "chute brutale",
++                              detail: "Sous \(Int(HypoGuard.fastDropCeiling)) mg/dL, avec une chute d'au moins \(Int(-HypoGuard.fastRate)) mg/dL par minute : alarme et coupure 1 h."),
++            HypoGuardRuleLine(title: "baisse progressive",
++                              detail: "À \(Int(HypoGuard.slowDropCeiling)) mg/dL ou moins, au moins \(Int(HypoGuard.slowDrop)) mg/dL perdus en \(minutes(HypoGuard.window)) min et encore en baisse : alarme et coupure 30 min."),
++        ]
++    }
++
++    var pendingPumpReviews: Int {
++        PumpCheckJournal.shared.entries.filter { $0.status == .awaitingConfirmation }.count
++    }
++
++    func pumpReviewSection(focus: String?) -> AnyView? {
++        AnyView(PumpReviewSection(focus: focus))
++    }
++
++    /// Page « Activité en direct » de Loop, ouverte depuis Alertes › Seuils d'alerte.
++    func liveActivitySettingsView() -> AnyView? {
++        AnyView(LiveActivityManagementView().environmentObject(deviceManager.displayGlucosePreference))
++    }
++
 +    /// « Envoyer le reste » depuis l'écran Repas de Gluciprote (04/12/2026).
 +    func presentAutoMealRemainder() {
 +        AutoMealRemainderPresenter.present(from: presenter)
@@ -9010,11 +9061,26 @@ index 0000000000000000000000000000000000000000..419a219347dfdab22fe97b84a8802956
 +
 +    func deviceSnapshot(now: Date) -> LoopDeviceSnapshot? {
 +        var snapshot = LoopDeviceSnapshot()
-+        snapshot.scheduledBasalRate = deviceManager.loopManager.basalRateScheduleApplyingOverrideHistory?.value(at: now)
++        let schedule = deviceManager.loopManager.basalRateScheduleApplyingOverrideHistory
++        snapshot.scheduledBasalRate = schedule?.value(at: now)
++        // Début du segment programmé en cours (lecture seule du programme, rien n'est modifié).
++        var segmentStart: Date?
++        if let schedule {
++            var calendar = Calendar.current
++            calendar.timeZone = schedule.timeZone
++            segmentStart = BasalSegment.start(items: schedule.items.map { (startTime: $0.startTime, rate: $0.value) },
++                                              now: now, calendar: calendar)
++        }
 +        switch deviceManager.pumpManagerStatus?.basalDeliveryState {
-+        case .tempBasal(let dose)?: snapshot.activeBasalRate = dose.unitsPerHour; snapshot.basalModifiedByLoop = true
-+        case .suspended?: snapshot.activeBasalRate = 0; snapshot.basalModifiedByLoop = false
-+        case .active?: snapshot.activeBasalRate = snapshot.scheduledBasalRate; snapshot.basalModifiedByLoop = false
++        case .tempBasal(let dose)?:
++            snapshot.activeBasalRate = dose.unitsPerHour; snapshot.basalModifiedByLoop = true
++            snapshot.activeBasalSince = dose.startDate
++        case .suspended(let since)?:
++            snapshot.activeBasalRate = 0; snapshot.basalModifiedByLoop = false
++            snapshot.activeBasalSince = since
++        case .active?:
++            snapshot.activeBasalRate = snapshot.scheduledBasalRate; snapshot.basalModifiedByLoop = false
++            snapshot.activeBasalSince = segmentStart
 +        default: break
 +        }
 +        snapshot.lastLoopCompleted = deviceManager.loopManager.lastLoopCompleted
@@ -10404,7 +10470,7 @@ index 0000000000000000000000000000000000000000..419a219347dfdab22fe97b84a8802956
 +    }
 +}
 +
-+// MARK: - « Envoyer le reste » d'un repas automatique (validé en conception)
++// MARK: - « Envoyer le reste » d'un repas automatique (validé le 01/12/2026)
 +
 +/// Fenêtre « Envoyer le reste » : taille du repas ou glucides estimés, dose calculée, Face ID, envoi. Ouverte depuis
 +/// la carte du repas dans l'écran Loop et depuis l'écran Repas de Gluciprote.
@@ -11068,7 +11134,7 @@ index 1b3328d65b1c5be46e2b579a7f941d4dbcc846a4..fa88018ce870a0c2c9516f0b323a52e7
 +    }
 +}
 diff --git a/Loop/Managers/Live Activity/LiveActivityManager.swift b/Loop/Managers/Live Activity/LiveActivityManager.swift
-index 5d9122c1833a44361c1eed9200d1d8c387d1f103..2bd19e21a126cfc2a143b4e0aecadb030df15bdf 100644
+index 5d9122c1833a44361c1eed9200d1d8c387d1f103..0f0d29dff7434f17776e9f202d0da21875da64a2 100644
 --- a/Loop/Managers/Live Activity/LiveActivityManager.swift	
 +++ b/Loop/Managers/Live Activity/LiveActivityManager.swift	
 @@ -12,6 +12,8 @@ import LoopCore
@@ -11266,7 +11332,7 @@ index 5d9122c1833a44361c1eed9200d1d8c387d1f103..2bd19e21a126cfc2a143b4e0aecadb03
 +            if let activity = self.activity {
 +                // Gluciprote : icônes à animer, celles dont la valeur a changé depuis ce que l'îlot affiche.
 +                // `activity.content` reste sur l'état de création (îlot vide) même après des mises à jour (vu sur
-+                // l'iPhone de test le 31/10) : on compare au dernier état envoyé à cette activité.
++                // l'iPhone de l'utilisateur le 31/10) : on compare au dernier état envoyé à cette activité.
 +                let previous = self.lastSent?.id == activity.id ? self.lastSent?.state : activity.content.state
 +                state.moved = GluciproteMotion.moved(from: previous, to: state)
 +                let sent = Self.fittedForActivity(state, attributes: activity.attributes)
@@ -11682,6 +11748,15 @@ index 5d9122c1833a44361c1eed9200d1d8c387d1f103..2bd19e21a126cfc2a143b4e0aecadb03
      private func getInsulinOnBoard() async -> String {
          // NOTE: Do NOT bridge async→sync with DispatchGroup.wait(.distantFuture) here.
          // update() runs on a Swift Concurrency cooperative-pool thread; blocking that
+@@ -319,7 +666,7 @@ class LiveActivityManager : LiveActivityManagerProxy {
+                 case .failure:
+                     continuation.resume(returning: "??")
+                 case .success(let iobValue):
+-                    continuation.resume(returning: self.iobFormatter.string(from: iobValue.value) ?? "??")
++                    continuation.resume(returning: self.iobFormatter.string(from: ActiveInsulinDisplay.shown(iobValue.value)) ?? "??")
+                 }
+             }
+         }
 @@ -328,7 +675,8 @@ class LiveActivityManager : LiveActivityManagerProxy {
      private func getGlucoseSample(unit: HKUnit) async -> [StoredGlucoseSample] {
          // When in spacious mode, we want to show the predictive line
@@ -11805,10 +11880,16 @@ index 5d9122c1833a44361c1eed9200d1d8c387d1f103..2bd19e21a126cfc2a143b4e0aecadb03
      func getTitle() -> String {
          switch (self.context) {
 diff --git a/Loop/Managers/LoopAppManager.swift b/Loop/Managers/LoopAppManager.swift
-index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c8218c8db 100644
+index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..7876018141e759678c36450afc760d428aa88abb 100644
 --- a/Loop/Managers/LoopAppManager.swift
 +++ b/Loop/Managers/LoopAppManager.swift
-@@ -12,6 +12,8 @@ import Combine
+@@ -7,11 +7,14 @@
+ //
+ 
+ import UIKit
++import class SwiftUI.UIHostingController
+ import Intents
+ import Combine
  import LoopKit
  import LoopKitUI
  import MockKit
@@ -11817,7 +11898,76 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
  import HealthKit
  import WidgetKit
  
-@@ -126,6 +128,8 @@ class LoopAppManager: NSObject {
+@@ -55,7 +58,68 @@ protocol WindowProvider: AnyObject {
+     var window: UIWindow? { get }
+ }
+ 
++#if targetEnvironment(simulator)
++/// Une demande de navigation ne contient aucune autorisation de correction.
++struct V100ReviewRoute {
++    private(set) var pending: String?
++    private(set) var presenting: String?
++
++    mutating func receive(_ id: String) {
++        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
++              id != presenting else { return }
++        pending = id
++    }
++
++    mutating func beginIfReady(_ ready: Bool) -> String? {
++        guard ready, presenting == nil, let id = pending else { return nil }
++        presenting = id
++        pending = nil
++        return id
++    }
++
++    mutating func finish(_ id: String, displayed: Bool) {
++        guard presenting == id else { return }
++        presenting = nil
++        if !displayed && pending == nil { pending = id }
++    }
++}
++#endif
++
+ class LoopAppManager: NSObject {
++    #if targetEnvironment(simulator)
++    @MainActor private var reviewRoute = V100ReviewRoute()
++    @MainActor private var openingReview = false
++    @MainActor private weak var reviewController: UIViewController?
++
++    @MainActor private func resumeReview() {
++        guard !openingReview, reviewRoute.pending != nil else { return }
++        openingReview = true
++        Task { @MainActor [weak self] in
++            defer { self?.openingReview = false }
++            for _ in 0..<120 {
++                guard let self, self.reviewRoute.pending != nil else { return }
++                if UIApplication.shared.applicationState == .active,
++                   self.reviewController?.presentingViewController == nil,
++                   let app = Glucoprot.shared,
++                   let presenter = self.rootViewController?.topmostViewController,
++                   presenter.viewIfLoaded?.window != nil,
++                   !(presenter is UIAlertController),
++                   !presenter.isBeingDismissed, !presenter.isBeingPresented,
++                   presenter.presentedViewController == nil,
++                   let id = self.reviewRoute.beginIfReady(true) {
++                    let page = UIHostingController(rootView: app.alertsView(focus: id))
++                    self.reviewController = page
++                    presenter.present(page, animated: true)
++                    let shown = page.presentingViewController != nil
++                    self.reviewRoute.finish(id, displayed: shown)
++                    if shown { return }
++                }
++                try? await Task.sleep(nanoseconds: 500_000_000)
++            }
++            // Le délai ne supprime pas la destination. L’activation suivante peut reprendre.
++        }
++    }
++    #endif
+     private enum State: Int {
+         case initialize
+         case checkProtectedDataAvailable
+@@ -126,6 +190,8 @@ class LoopAppManager: NSObject {
          dispatchPrecondition(condition: .onQueue(.main))
          precondition(isLaunchPending)
  
@@ -11826,7 +11976,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
          resumeLaunch()
      }
  
-@@ -176,6 +180,12 @@ class LoopAppManager: NSObject {
+@@ -176,6 +242,12 @@ class LoopAppManager: NSObject {
  
          resetLoopManager = ResetLoopManager(delegate: self)
  
@@ -11839,7 +11989,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
          let localCacheDuration = Bundle.main.localCacheDuration
          let cacheStore = PersistenceController.controllerInAppGroupDirectory()
  
-@@ -217,6 +227,8 @@ class LoopAppManager: NSObject {
+@@ -217,6 +289,8 @@ class LoopAppManager: NSObject {
          )
          settingsManager.deviceStatusProvider = deviceDataManager
          settingsManager.displayGlucosePreference = deviceDataManager.displayGlucosePreference
@@ -11848,7 +11998,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
  
  
          overrideHistory.delegate = self
-@@ -243,6 +255,16 @@ class LoopAppManager: NSObject {
+@@ -243,6 +317,16 @@ class LoopAppManager: NSObject {
                                                userDefaults: UserDefaults.appGroup!)
  
          deeplinkManager = DeeplinkManager(rootViewController: rootViewController)
@@ -11865,7 +12015,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
  
          for support in supportManager.availableSupports {
              if let analyticsService = support as? AnalyticsService {
-@@ -277,6 +299,10 @@ class LoopAppManager: NSObject {
+@@ -277,6 +361,10 @@ class LoopAppManager: NSObject {
              .assign(to: \.automaticDosingStatus.automaticDosingEnabled, on: self)
              .store(in: &cancellables)
  
@@ -11876,7 +12026,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
          state = state.next
      }
  
-@@ -284,6 +310,14 @@ class LoopAppManager: NSObject {
+@@ -284,6 +372,14 @@ class LoopAppManager: NSObject {
          dispatchPrecondition(condition: .onQueue(.main))
          precondition(state == .launchOnboarding)
  
@@ -11891,7 +12041,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
          onboardingManager.launch {
              DispatchQueue.main.async {
                  self.state = self.state.next
-@@ -307,10 +341,26 @@ class LoopAppManager: NSObject {
+@@ -307,10 +403,26 @@ class LoopAppManager: NSObject {
          statusTableViewController.testingScenariosManager = testingScenariosManager
          bluetoothStateManager.addBluetoothObserver(statusTableViewController)
  
@@ -11921,7 +12071,27 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
          }
  
          rootNavigationController?.setViewControllers([statusTableViewController], animated: true)
-@@ -341,7 +391,7 @@ class LoopAppManager: NSObject {
+@@ -324,6 +436,9 @@ class LoopAppManager: NSObject {
+         self.state = state.next
+ 
+         alertManager.playbackAlertsFromPersistence()
++        #if targetEnvironment(simulator)
++        Task { @MainActor [weak self] in self?.resumeReview() }
++        #endif
+ 
+         if let rootViewController = rootViewController {
+             DevelopmentBranchAlerter.alertIfNeeded(viewControllerToPresentFrom: rootViewController)
+@@ -333,6 +448,9 @@ class LoopAppManager: NSObject {
+     // MARK: - Life Cycle
+ 
+     func didBecomeActive() {
++        #if targetEnvironment(simulator)
++        Task { @MainActor [weak self] in self?.resumeReview() }
++        #endif
+         if let rootViewController = rootViewController {
+             AppExpirationAlerter.alertIfNeeded(viewControllerToPresentFrom: rootViewController)
+         }
+@@ -341,7 +459,7 @@ class LoopAppManager: NSObject {
          alertManager.inferDeliveredLoopNotRunningNotifications()
          
          widgetLog.default("Refreshing widget. Reason: App didBecomeActive")
@@ -11930,7 +12100,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
      }
  
      // MARK: - Remote Notification
-@@ -549,8 +599,26 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
+@@ -549,8 +667,26 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
               LoopNotificationCategory.remoteBolusFailure.rawValue,
               LoopNotificationCategory.remoteCarbs.rawValue,
               LoopNotificationCategory.remoteCarbsFailure.rawValue,
@@ -11944,13 +12114,13 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
 +             BolusProposalCenter.aperoAlertNotificationIdentifier,
 +             // Bolus duo ou carré : pompe qui ne répond pas, visible aussi Loop ouvert.
 +             BolusProposalCenter.splitPumpNotificationIdentifier:
-             completionHandler([.badge, .sound, .list, .banner])
++            completionHandler([.badge, .sound, .list, .banner])
 +        case let identifier where identifier.hasPrefix(LoopModeCenter.notificationPrefix)
 +            || identifier.hasPrefix(Glucoprot.preBolusPrefix)
 +            || identifier.hasPrefix(GhostConnector.actionPrefix):
 +            // Loop v4 : fin de coupure de basale et rappels, alerte « c'est l'heure du bolus », actions de la boucle
 +            // (semi-fermée et fermée), visibles aussi Loop ouvert.
-+            completionHandler([.badge, .sound, .list, .banner])
+             completionHandler([.badge, .sound, .list, .banner])
 +            // Alerte du bolus : grand message à fermer, par-dessus l'écran affiché.
 +            if identifier.hasPrefix(Glucoprot.preBolusPrefix) {
 +                DispatchQueue.main.async { Glucoprot.shared?.showPreBolusPromptIfDue() }
@@ -11958,7 +12128,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
          default:
              // For all others, banners are not to be displayed while in the foreground
              completionHandler([.badge, .sound, .list])
-@@ -558,13 +626,59 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
+@@ -558,13 +694,89 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
      }
  
      func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
@@ -11989,6 +12159,36 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
 +            return
 +        }
 +        // v98 : « Corriger » (Face ID) / « Ne pas corriger » d'un écart avec la pompe. Corrige le journal de Loop, jamais la pompe.
++        let content = response.notification.request.content
++        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
++           [PumpCheckCenter.askCategory, PumpCheckCenter.infoCategory].contains(content.categoryIdentifier),
++           let entry = content.userInfo[PumpCheckCenter.entryIDKey] as? String {
++            #if targetEnvironment(simulator)
++            Task { @MainActor [weak self] in
++                guard let self else { return }
++                self.reviewRoute.receive(entry)
++                self.resumeReview()
++            }
++            #else
++            Task { @MainActor [weak self] in
++                for _ in 0..<120 {
++                    guard let self else { return }
++                    if UIApplication.shared.applicationState == .active,
++                       let app = Glucoprot.shared,
++                       let presenter = self.rootViewController?.topmostViewController,
++                       presenter.viewIfLoaded?.window != nil,
++                       !(presenter is UIAlertController),
++                       !presenter.isBeingDismissed, !presenter.isBeingPresented {
++                        presenter.present(UIHostingController(rootView: app.alertsView(focus: entry)), animated: true)
++                        return
++                    }
++                    try? await Task.sleep(nanoseconds: 500_000_000)
++                }
++            }
++            #endif
++            completionHandler()
++            return
++        }
 +        if PumpCheckCenter.shared.handle(response, completion: { DispatchQueue.main.async { completionHandler() } }) {
 +            return
 +        }
@@ -12019,7 +12219,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..2ed9a6dc6819926e380b6b587329e89c
              {
                  deviceDataManager?.analyticsServicesManager.didRetryBolus()
                  
-@@ -582,6 +696,11 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
+@@ -582,6 +794,11 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
                  alertManager?.acknowledgeAlert(identifier: Alert.Identifier(managerIdentifier: managerIdentifier, alertIdentifier: alertIdentifier))
              }
          case UNNotificationDefaultActionIdentifier:
@@ -12347,7 +12547,7 @@ index 0000000000000000000000000000000000000000..5bc1a15b169767aa64f013c4008b95b3
 +    }
 +}
 diff --git a/Loop/Managers/LoopDataManager.swift b/Loop/Managers/LoopDataManager.swift
-index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08c27440a1 100644
+index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..73d9996f08b44a306e48193b6a172fe9687ae3b4 100644
 --- a/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Managers/LoopDataManager.swift
 @@ -11,7 +11,10 @@ import Combine
@@ -12753,7 +12953,23 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
          }
  
          updateRemoteRecommendation()
-@@ -1254,7 +1496,7 @@ extension LoopDataManager {
+@@ -1160,6 +1402,15 @@ extension LoopDataManager {
+         dosingDecision.insulinOnBoard = self.insulinOnBoard
+         dosingDecision.glucoseTargetRangeSchedule = settings.effectiveGlucoseTargetRangeSchedule()
+ 
++        // Une prévision en mémoire ne suffit pas si l’une des deux sources du profil manque.
++        guard settings.basalRateSchedule != nil, basalRateScheduleApplyingOverrideHistory != nil else {
++            // Le didSet invalide aussi les deux résultats dérivés.
++            predictedGlucose = nil
++            let failure = LoopError.configurationError(.basalRateSchedule)
++            dosingDecision.appendError(failure)
++            return (dosingDecision, failure)
++        }
++
+         // These will be updated by updatePredictedGlucoseAndRecommendedDose, if possible
+         dosingDecision.predictedGlucose = predictedGlucoseIncludingPendingInsulin
+         dosingDecision.automaticDoseRecommendation = recommendedAutomaticDose?.recommendation
+@@ -1254,7 +1505,7 @@ extension LoopDataManager {
              throw LoopError.invalidFutureGlucose(date: lastGlucoseDate)
          }
  
@@ -12762,7 +12978,16 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
              throw LoopError.pumpDataTooOld(date: pumpStatusDate)
          }
  
-@@ -1514,7 +1756,7 @@ extension LoopDataManager {
+@@ -1301,7 +1552,7 @@ extension LoopDataManager {
+ 
+                     effects.append(potentialCarbEffect)
+ 
+-                    retrospectiveGlucoseEffect = computeRetrospectiveGlucoseEffect(startingAt: glucose, carbEffects: potentialCarbEffect)
++                    retrospectiveGlucoseEffect = try computeRetrospectiveGlucoseEffect(startingAt: glucose, carbEffects: potentialCarbEffect)
+                 }
+             } else if let carbEffect = carbEffectOverride ?? self.carbEffect {
+                 effects.append(carbEffect)
+@@ -1514,7 +1765,7 @@ extension LoopDataManager {
              throw LoopError.invalidFutureGlucose(date: lastGlucoseDate)
          }
  
@@ -12771,7 +12996,45 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
              throw LoopError.pumpDataTooOld(date: pumpStatusDate)
          }
  
-@@ -1719,7 +1961,7 @@ extension LoopDataManager {
+@@ -1591,12 +1842,19 @@ extension LoopDataManager {
+             throw LoopError.missingDataError(.glucose)
+         }
+ 
++        let profile = settings
++        guard let schedule = profile.basalRateSchedule else {
++            retrospectiveGlucoseDiscrepancies = nil
++            retrospectiveGlucoseEffect = []
++            throw LoopError.configurationError(.basalRateSchedule)
++        }
++
+         // Get timeline of glucose discrepancies
+         retrospectiveGlucoseDiscrepancies = insulinCounteractionEffects.subtracting(carbEffects, withUniformInterval: carbStore.delta)
+ 
+         // Calculate retrospective correction
+         let insulinSensitivity = settings.insulinSensitivitySchedule!.quantity(at: glucose.startDate)
+-        let basalRate = settings.basalRateSchedule!.value(at: glucose.startDate)
++        let basalRate = schedule.value(at: glucose.startDate)
+         let correctionRange = settings.glucoseTargetRangeSchedule!.quantityRange(at: glucose.startDate)
+ 
+         retrospectiveGlucoseEffect = retrospectiveCorrection.computeEffect(
+@@ -1610,10 +1868,14 @@ extension LoopDataManager {
+         )
+     }
+ 
+-    private func computeRetrospectiveGlucoseEffect(startingAt glucose: GlucoseValue, carbEffects: [GlucoseEffect]) -> [GlucoseEffect] {
++    private func computeRetrospectiveGlucoseEffect(startingAt glucose: GlucoseValue, carbEffects: [GlucoseEffect]) throws -> [GlucoseEffect] {
++        let profile = settings
++        guard let schedule = profile.basalRateSchedule else {
++            throw LoopError.configurationError(.basalRateSchedule)
++        }
+ 
+         let insulinSensitivity = settings.insulinSensitivitySchedule!.quantity(at: glucose.startDate)
+-        let basalRate = settings.basalRateSchedule!.value(at: glucose.startDate)
++        let basalRate = schedule.value(at: glucose.startDate)
+         let correctionRange = settings.glucoseTargetRangeSchedule!.quantityRange(at: glucose.startDate)
+ 
+         let retrospectiveGlucoseDiscrepancies = insulinCounteractionEffects.subtracting(carbEffects, withUniformInterval: carbStore.delta)
+@@ -1719,7 +1981,7 @@ extension LoopDataManager {
  
          let pumpStatusDate = doseStore.lastAddedPumpData
  
@@ -12780,7 +13043,15 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
              errors.append(.pumpDataTooOld(date: pumpStatusDate))
          }
  
-@@ -1789,6 +2031,11 @@ extension LoopDataManager {
+@@ -1730,6 +1992,7 @@ extension LoopDataManager {
+ 
+         let basalRateSchedule = basalRateScheduleApplyingOverrideHistory
+         if basalRateSchedule == nil {
++            recommendedAutomaticDose = nil
+             errors.append(.configurationError(.basalRateSchedule))
+         }
+ 
+@@ -1789,6 +2052,11 @@ extension LoopDataManager {
  
              guard lastRequestedBolus == nil
              else {
@@ -12792,7 +13063,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
                  // Don't recommend changes if a bolus was just requested.
                  // Sending additional pump commands is not going to be
                  // successful in any case.
-@@ -1871,6 +2118,54 @@ extension LoopDataManager {
+@@ -1871,6 +2139,54 @@ extension LoopDataManager {
                  dosingRecommendation = AutomaticDoseRecommendation(basalAdjustment: temp)
              }
  
@@ -12847,7 +13118,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
              if let dosingRecommendation = dosingRecommendation {
                  self.logger.default("Recommending dose: %{public}@ at %{public}@", String(describing: dosingRecommendation), String(describing: startDate))
                  recommendedAutomaticDose = (recommendation: dosingRecommendation, date: startDate)
-@@ -1894,6 +2189,28 @@ extension LoopDataManager {
+@@ -1894,6 +2210,28 @@ extension LoopDataManager {
      private func enactRecommendedAutomaticDose() -> LoopError? {
          dispatchPrecondition(condition: .onQueue(dataAccessQueue))
  
@@ -12876,7 +13147,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
          guard let recommendedDose = self.recommendedAutomaticDose else {
              return nil
          }
-@@ -1906,11 +2223,138 @@ extension LoopDataManager {
+@@ -1906,11 +2244,138 @@ extension LoopDataManager {
              return LoopError.pumpSuspended
          }
  
@@ -12884,7 +13155,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
 +        // n'est pas envoyé : alerte, et l'utilisateur le valide lui-même. La basale reste réglée par Loop.
 +        var doseToEnact = recommendedDose
 +        if v4CustomDrives {
-+            // Décision de conception : avec l'algorithme sur mesure aussi, Loop monte la basale, jusqu'à 2 fois la
++            // 30/11/2026 : avec l'algorithme sur mesure aussi, Loop monte la basale, jusqu'à 2 fois la
 +            // programmée, sans hausse au-dessus de 8 U d'insuline active (`AutomaticBasal.cappedRaise`) ; la nuit, le
 +            // bloc plus bas l'interdit. Hausse refusée : retour au programme, comme avant.
 +            let scheduled = basalRateScheduleApplyingOverrideHistory?.value(at: now())
@@ -12910,8 +13181,8 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
 +            }
 +            doseToEnact = (recommendation: AutomaticDoseRecommendation(basalAdjustment: basal), date: recommendedDose.date)
 +        }
-+        // GLUCIPROTE: L12-T2, règle 1 retenue : pendant un bolus duo ou carré, Loop GARDE tous ses moyens (hausse de
-+        // basale et bolus automatique permis, sous les règles habituelles ci-dessous). Risque accepté par l'utilisateur : Loop ne voit pas
++        // GLUCIPROTE: L12-T2, règle 1 retenue (14/12) : pendant un bolus duo ou carré, Loop GARDE tous ses moyens (hausse de
++        // basale et bolus automatique permis, sous les règles habituelles ci-dessous). Risque accepté : Loop ne voit pas
 +        // la part planifiée non envoyée. Faire voir cette part au calcul interne de Loop : point v100
 +        // (docs/superpowers/specs/v100-a-regrouper.md). L'interruption manuelle est sur l'écran principal.
 +        // Loop v4 : aucun bolus automatique (`AutomaticBolus`, 26/11/2026), quel que soit l'algorithme : seuls partent
@@ -13016,7 +13287,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
              delegateError = error
              updateGroup.leave()
          }
-@@ -1918,11 +2362,689 @@ extension LoopDataManager {
+@@ -1918,11 +2383,689 @@ extension LoopDataManager {
  
          if delegateError == nil {
              self.recommendedAutomaticDose = nil
@@ -13706,7 +13977,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
      /// Ensures that the current temp basal is at or below the proposed max temp basal, and if not, cancel it before proceeding.
      /// Calls the completion with `nil` if successful, or an `error` if canceling the active temp basal fails.
      func maxTempBasalSavePreflight(unitsPerHour: Double?, completion: @escaping (_ error: Error?) -> Void) {
-@@ -2312,6 +3434,8 @@ extension LoopDataManager {
+@@ -2312,6 +3455,8 @@ extension LoopDataManager {
  
  
  extension Notification.Name {
@@ -13715,7 +13986,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..11ade05a34a103a4e82e40a51feb3e08
      static let LoopDataUpdated = Notification.Name(rawValue: "com.loopkit.Loop.LoopDataUpdated")
      static let LoopRunning = Notification.Name(rawValue: "com.loopkit.Loop.LoopRunning")
      static let LoopCompleted = Notification.Name(rawValue: "com.loopkit.Loop.LoopCompleted")
-@@ -2357,6 +3481,15 @@ protocol LoopDataManagerDelegate: AnyObject {
+@@ -2357,6 +3502,15 @@ protocol LoopDataManagerDelegate: AnyObject {
  
      /// The cgm manager status, if one exists.
      var cgmManagerStatus: CGMManagerStatus? { get }
@@ -14351,7 +14622,7 @@ index 0000000000000000000000000000000000000000..ab5dd1e91cab9bc34aafb23a9f95a08a
 +        return .init(silentMinutes: silent, resumeAt: resumeAt, previousMode: pending.mode)
 +    }
 +
-+    /// « Revenir en fermée » : retour tout de suite au mode d'avant la garde capteur (décision de conception, geste volontaire).
++    /// « Revenir en fermée » : retour tout de suite au mode d'avant la garde capteur (décision de l'utilisateur, geste volontaire).
 +    func resumeAfterSensorGuard() {
 +        dispatchPrecondition(condition: .onQueue(.main))
 +        guard let pending = SensorRecoveryStore().pending else { return }
@@ -14947,10 +15218,10 @@ index b9f6c8c23299ea6e37c24d840c5020baacfe081b..0d7faff8bf0dd5e446cd2e2c77def0b1
  
 diff --git a/Loop/Managers/PumpCheckCenter.swift b/Loop/Managers/PumpCheckCenter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..617e1b14a94d1af1adf7fc0b333216f516fa431d
+index 0000000000000000000000000000000000000000..5b3b0f3c06458c61c87b96d9d4f14bda242cf8dd
 --- /dev/null
 +++ b/Loop/Managers/PumpCheckCenter.swift
-@@ -0,0 +1,506 @@
+@@ -0,0 +1,507 @@
 +//
 +//  PumpCheckCenter.swift
 +//  Loop
@@ -15119,6 +15390,7 @@ index 0000000000000000000000000000000000000000..617e1b14a94d1af1adf7fc0b333216f5
 +    func connectCommands() {
 +        let commands = PumpCheckCommands.shared
 +        commands.confirm = { [weak self] id in self?.confirm(id: id, now: Date()) }
++        commands.decline = { [weak self] id in self?.decline(id: id, now: Date()) }
 +        commands.undo = { [weak self] id in self?.undo(id: id, now: Date()) }
 +        commands.currentPatch = { [weak self] in self?.currentPatch() }
 +    }
@@ -15924,7 +16196,7 @@ index 87b04d5e9387102aa1f8e71300adac3049c708de..d4dd731c08801cd4c19090ef8ef9b5ad
      }
  
 diff --git a/Loop/View Controllers/StatusTableViewController.swift b/Loop/View Controllers/StatusTableViewController.swift
-index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56e6d80969 100644
+index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..48da95ab3e17031cfbcfde61979a49a694205a51 100644
 --- a/Loop/View Controllers/StatusTableViewController.swift	
 +++ b/Loop/View Controllers/StatusTableViewController.swift	
 @@ -9,16 +9,19 @@
@@ -16117,10 +16389,18 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
              }
              if !FeatureFlags.predictedGlucoseChartClampEnabled,
                  let lastPoint = self.statusCharts.glucose.predictedGlucosePoints.last?.y
-@@ -619,8 +685,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -618,9 +684,17 @@ final class StatusTableViewController: LoopChartsTableViewController {
+             if let maxValue = charts.iob.iobPoints.allElementsAdjacent(to: Date()).max(by: {
                  return $0.y.scalar < $1.y.scalar
              }) {
-                 self.currentIOBDescription = String(describing: maxValue.y)
+-                self.currentIOBDescription = String(describing: maxValue.y)
++                // Gluciprote (v100, point 6) : l'insuline active n'est jamais montrée négative (règle de
++                // ActiveInsulinDisplay, GlucoprotKit). Affichage seulement : `currentIOBValue` garde la valeur brute.
++                if maxValue.y.scalar > 0 || maxValue.y.scalar.isNaN {
++                    self.currentIOBDescription = String(describing: maxValue.y)
++                } else {
++                    self.currentIOBDescription = "0 " + HKUnit.internationalUnit().shortLocalizedUnitString()
++                }
 +                self.currentIOBValue = maxValue.y.scalar
              } else {
                  self.currentIOBDescription = nil
@@ -16128,7 +16408,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
              }
  
              // Insulin Delivery
-@@ -635,13 +703,18 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -635,13 +709,18 @@ final class StatusTableViewController: LoopChartsTableViewController {
              if let cobValues = cobValues {
                  charts.setCOBValues(cobValues)
              }
@@ -16147,7 +16427,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
  
              self.tableView.beginUpdates()
              if let hudView = self.hudView {
-@@ -676,6 +749,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -676,6 +755,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
              self.tableView.endUpdates()
  
              self.reloading = false
@@ -16156,7 +16436,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
              let reloadNow = !self.refreshContext.isEmpty
              self.refreshContext.formUnion(retryContext)
  
-@@ -690,17 +765,38 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -690,17 +771,38 @@ final class StatusTableViewController: LoopChartsTableViewController {
      private enum Section: Int, CaseIterable {
          case alertWarning
          case hud
@@ -16196,7 +16476,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
      }
  
      // MARK: Glucose
-@@ -719,6 +815,14 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -719,6 +821,14 @@ final class StatusTableViewController: LoopChartsTableViewController {
  
      private var currentCOBDescription: String?
  
@@ -16211,7 +16491,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
      // MARK: - Loop Status Section Data
  
      private enum StatusRow: Int, CaseIterable {
-@@ -734,6 +838,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -734,6 +844,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
          case pumpSuspended(resuming: Bool)
          case onboardingSuspended
          case recommendManualGlucoseEntry
@@ -16220,7 +16500,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
  
          var hasRow: Bool {
              switch self {
-@@ -749,21 +855,26 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -749,21 +861,26 @@ final class StatusTableViewController: LoopChartsTableViewController {
  
      private func determineStatusRowMode() -> StatusRowMode {
          let statusRowMode: StatusRowMode
@@ -16252,7 +16532,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
          } else if let scheduleOverride = deviceManager.loopManager.settings.scheduleOverride,
              !scheduleOverride.hasFinished()
          {
-@@ -915,6 +1026,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -915,6 +1032,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
              return shouldShowBannerWarning ? 1 : 0
          case .hud:
              return shouldShowHUD ? 1 : 0
@@ -16263,7 +16543,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
          case .charts:
              return ChartRow.allCases.count
          case .status:
-@@ -1018,7 +1133,89 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1018,7 +1139,89 @@ final class StatusTableViewController: LoopChartsTableViewController {
          case .hud:
              let cell = tableView.dequeueReusableCell(withIdentifier: HUDViewTableViewCell.className, for: indexPath) as! HUDViewTableViewCell
              hudView = cell.hudView
@@ -16353,7 +16633,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
              return cell
          case .charts:
              let cell = tableView.dequeueReusableCell(withIdentifier: ChartTableViewCell.className, for: indexPath) as! ChartTableViewCell
-@@ -1028,23 +1225,37 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1028,23 +1231,37 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  cell.setChartGenerator(generator: { [weak self] (frame) in
                      return self?.statusCharts.glucoseChart(withFrame: frame)?.view
                  })
@@ -16393,7 +16673,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
              }
  
              self.tableView(tableView, updateSubtitleFor: cell, at: indexPath)
-@@ -1168,6 +1379,19 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1168,6 +1385,19 @@ final class StatusTableViewController: LoopChartsTableViewController {
                      imageView.tintColor = .glucoseTintColor
                      cell.accessoryView = imageView
                      return cell
@@ -16413,7 +16693,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
                  }
              }
          }
-@@ -1206,8 +1430,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1206,8 +1436,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  } else {
                      cell.setSubtitleLabel(label: nil)
                  }
@@ -16425,7 +16705,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
              break
          }
      }
-@@ -1225,10 +1451,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1225,10 +1457,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
              switch ChartRow(rawValue: indexPath.row)! {
              case .glucose:
                  return max(106, 0.37 * availableSize)
@@ -16440,7 +16720,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
              return UITableView.automaticDimension
          }
      }
-@@ -1243,7 +1471,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1243,7 +1477,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  tableView.deselectRow(at: indexPath, animated: true)
                  presentUnmuteAlertConfirmation()
              }
@@ -16449,7 +16729,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
              break
          case .status:
              switch StatusRow(rawValue: indexPath.row)! {
-@@ -1251,7 +1479,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1251,7 +1485,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  tableView.deselectRow(at: indexPath, animated: true)
  
                  switch statusRowMode {
@@ -16458,7 +16738,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
                      updateBannerAndHUDandStatusRows(statusRowMode: .pumpSuspended(resuming: true) , newSize: nil, animated: true)
                      deviceManager.pumpManager?.resumeDelivery() { (error) in
                          DispatchQueue.main.async {
-@@ -1315,6 +1543,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1315,6 +1549,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  performSegue(withIdentifier: InsulinDeliveryTableViewController.className, sender: indexPath)
              case .cob:
                  performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: indexPath)
@@ -16467,7 +16747,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
              }
          }
      }
-@@ -1580,7 +1810,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1580,7 +1816,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
          presentSettings()
      }
  
@@ -16478,7 +16758,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
          let deletePumpDataFunc: () -> PumpManagerViewModel.DeleteTestingDataFunc? = { [weak self] in
              (self?.deviceManager.pumpManager is TestingPumpManager) ? {
                  [weak self] in self?.deviceManager.deleteTestingPumpData()
-@@ -1638,7 +1870,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1638,7 +1876,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
                                            therapySettingsViewModelDelegate: deviceManager,
                                            delegate: self)
          let hostingController = DismissibleHostingController(
@@ -16488,7 +16768,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
                  .environmentObject(deviceManager.displayGlucosePreference)
                  .environment(\.appName, Bundle.main.bundleDisplayName),
              isModalInPresentation: false)
-@@ -1673,6 +1906,106 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1673,6 +1912,106 @@ final class StatusTableViewController: LoopChartsTableViewController {
          hudView?.loopCompletionHUD.closedLoopDisallowedLocalizedDescription = deviceManager.closedLoopDisallowedLocalizedDescription
      }
  
@@ -16595,7 +16875,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
      // MARK: - HUDs
  
      @IBOutlet var hudView: StatusBarHUDView? {
-@@ -2268,3 +2601,283 @@ extension StatusTableViewController: ServicesViewModelDelegate {
+@@ -2268,3 +2607,283 @@ extension StatusTableViewController: ServicesViewModelDelegate {
          show(settingsViewController, sender: self)
      }
  }
@@ -16880,7 +17160,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..6cd42af4e19a31e2d7e603a6e787aa56
 +    }
 +}
 diff --git a/Loop/View Models/BolusEntryViewModel.swift b/Loop/View Models/BolusEntryViewModel.swift
-index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..9b1e44ad87f3e4fab4d312f45ae6077804833d6b 100644
+index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..4a5d99ff329ebca67c9e7b56568c1c96c1c2c0b6 100644
 --- a/Loop/View Models/BolusEntryViewModel.swift	
 +++ b/Loop/View Models/BolusEntryViewModel.swift	
 @@ -13,6 +13,7 @@ import Intents
@@ -17079,6 +17359,138 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..9b1e44ad87f3e4fab4d312f45ae60778
              savedPreMealOverride = nil
              delegate.enactBolus(units: amountToDeliver, activationType: activationType, completion: { _ in
                  self.analyticsServicesManager?.didBolus(source: "Phone", units: amountToDeliver)
+@@ -510,7 +605,8 @@ final class BolusEntryViewModel: ObservableObject {
+         await updatePredictionAndRecommendation()
+ 
+         if let iob = await getInsulinOnBoard() {
+-            self.activeInsulin = HKQuantity(unit: .internationalUnit(), doubleValue: iob.value)
++            // Gluciprote v100, point 6 : affichage seulement, jamais négative (règle d'ActiveInsulinDisplay) ; `iob` brut reste utilisé plus bas.
++            self.activeInsulin = HKQuantity(unit: .internationalUnit(), doubleValue: iob.value > 0 ? iob.value : 0)
+             self.dosingDecision.insulinOnBoard = iob
+         } else {
+             self.activeInsulin = nil
+diff --git a/Loop/View Models/ManualEntryDoseViewModel.swift b/Loop/View Models/ManualEntryDoseViewModel.swift
+index 5fcd966c62a98d4be6c53cb72b01296f7d6ed0b8..aecf3dbcd103e383b82aa97b16df639370ebfc38 100644
+--- a/Loop/View Models/ManualEntryDoseViewModel.swift	
++++ b/Loop/View Models/ManualEntryDoseViewModel.swift	
+@@ -286,7 +286,7 @@ final class ManualEntryDoseViewModel: ObservableObject {
+             DispatchQueue.main.async {
+                 switch result {
+                 case .success(let iob):
+-                    self.activeInsulin = HKQuantity(unit: .internationalUnit(), doubleValue: iob.value)
++                    self.activeInsulin = HKQuantity(unit: .internationalUnit(), doubleValue: iob.value > 0 ? iob.value : 0) // Gluciprote v100, point 6 : affichage seulement
+                 case .failure:
+                     self.activeInsulin = nil
+                 }
+diff --git a/Loop/View Models/SimpleBolusViewModel.swift b/Loop/View Models/SimpleBolusViewModel.swift
+index 016c1518fb585e4ffbab8f788b99cc4222ccb778..cb2eaf2a16ee74dfc2a5aa17cf248db03504f460 100644
+--- a/Loop/View Models/SimpleBolusViewModel.swift	
++++ b/Loop/View Models/SimpleBolusViewModel.swift	
+@@ -16,6 +16,21 @@ import LoopCore
+ import Intents
+ import LocalAuthentication
+ 
++#if targetEnvironment(simulator)
++/// Analyse de saisie réservée au simulateur. Pas de groupement, de signe ni de préfixe partiel.
++enum V100Decimal {
++    static func parse(_ text: String) -> Double? {
++        let parts = text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "." || $0 == "," })
++        guard !text.isEmpty, text.utf8.count <= 15, parts.count <= 2,
++              parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }),
++              parts.count == 1 || parts[1].count < 3,
++              let value = Double(parts.joined(separator: ".")), value.isFinite else { return nil }
++        return value
++    }
++}
++#endif
++
++
+ protocol SimpleBolusViewModelDelegate: AnyObject {
+     
+     func addGlucose(_ samples: [NewGlucoseSample], completion: @escaping (Swift.Result<[StoredGlucoseSample], Error>) -> Void)
+@@ -68,9 +83,26 @@ class SimpleBolusViewModel: ObservableObject {
+     
+     @Published var activeInsulin: String?
+ 
++    private func parseInput(_ input: String, formatter: NumberFormatter) -> Double? {
++        #if targetEnvironment(simulator)
++        return V100Decimal.parse(input)
++        #else
++        return formatter.number(from: input)?.doubleValue
++        #endif
++    }
++
++    #if targetEnvironment(simulator)
++    private var invalidSource: Bool {
++        [enteredCarbString, _manualGlucoseString].contains { !$0.isEmpty && V100Decimal.parse($0) == nil }
++    }
++    var invalidNumber: Bool {
++        invalidSource || (!enteredBolusString.isEmpty && V100Decimal.parse(enteredBolusString) == nil)
++    }
++    #endif
++
+     @Published var enteredCarbString: String = "" {
+         didSet {
+-            if let enteredCarbs = Self.carbAmountFormatter.number(from: enteredCarbString)?.doubleValue, enteredCarbs > 0 {
++            if let enteredCarbs = parseInput(enteredCarbString, formatter: Self.carbAmountFormatter), enteredCarbs > 0 {
+                 carbQuantity = HKQuantity(unit: .gram(), doubleValue: enteredCarbs)
+             } else {
+                 carbQuantity = nil
+@@ -152,7 +184,7 @@ class SimpleBolusViewModel: ObservableObject {
+ 
+     @Published private var _manualGlucoseString: String = "" {
+         didSet {
+-            guard let manualGlucoseValue = delegate.displayGlucosePreference.formatter.numberFormatter.number(from: _manualGlucoseString)?.doubleValue
++            guard let manualGlucoseValue = parseInput(_manualGlucoseString, formatter: delegate.displayGlucosePreference.formatter.numberFormatter)
+             else {
+                 manualGlucoseQuantity = nil
+                 return
+@@ -170,7 +202,7 @@ class SimpleBolusViewModel: ObservableObject {
+ 
+     @Published var enteredBolusString: String {
+         didSet {
+-            if let enteredBolusAmount = Self.doseAmountFormatter.number(from: enteredBolusString)?.doubleValue, enteredBolusAmount > 0 {
++            if let enteredBolusAmount = parseInput(enteredBolusString, formatter: Self.doseAmountFormatter), enteredBolusAmount > 0 {
+                 bolus = HKQuantity(unit: .internationalUnit(), doubleValue: enteredBolusAmount)
+             } else {
+                 bolus = nil
+@@ -253,6 +285,9 @@ class SimpleBolusViewModel: ObservableObject {
+     }
+     
+     var actionButtonDisabled: Bool {
++        #if targetEnvironment(simulator)
++        if invalidNumber { return true }
++        #endif
+         switch activeNotice {
+         case .glucoseOutOfAllowedInputRange, .maxBolusExceeded, .carbohydrateEntryTooLarge:
+             return true
+@@ -285,6 +320,16 @@ class SimpleBolusViewModel: ObservableObject {
+     }
+     
+     func updateRecommendation() {
++        #if targetEnvironment(simulator)
++        if invalidSource {
++            dosingDecision = nil
++            recommendationDate = nil
++            activeInsulin = nil
++            recommendation = nil
++            enteredBolusString = ""
++            return
++        }
++        #endif
+         let recommendationDate = Date()
+         
+         if let carbs = self.carbQuantity {
+@@ -324,6 +369,9 @@ class SimpleBolusViewModel: ObservableObject {
+     }
+     
+     func saveAndDeliver(completion: @escaping (Bool) -> Void) {
++        #if targetEnvironment(simulator)
++        guard !invalidNumber else { completion(false); return }
++        #endif
+         
+         let saveDate = Date()
+ 
 diff --git a/Loop/Views/AnnouncedMealView.swift b/Loop/Views/AnnouncedMealView.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..55e95989cca6c225d6806ffa78283658de422141
@@ -17617,6 +18029,23 @@ index 5575fa8c33177d6dc609c6068df118edfb2f5658..c1bfb567fab81b2341c6ab24070d178c
 +        .onReceive(tick) { _ in mutedUntil = AlertsMuteStore().mutedUntil() }
 +    }
 +}
+diff --git a/Loop/Views/SimpleBolusView.swift b/Loop/Views/SimpleBolusView.swift
+index 044b3dc41e630cddd4ad2d800af158f5459023d7..cbd7d9c8ebc6ce5fed088dc17c91374090dfbfe7 100644
+--- a/Loop/Views/SimpleBolusView.swift
++++ b/Loop/Views/SimpleBolusView.swift
+@@ -241,6 +241,12 @@ struct SimpleBolusView: View {
+                     .padding([.top, .horizontal])
+                     .transition(AnyTransition.opacity.combined(with: .move(edge: .bottom)))
+             }
++            #if targetEnvironment(simulator)
++            if viewModel.invalidNumber {
++                Text("Vérifie la saisie. Utilise un point ou une virgule, sans espaces, avec une ou deux décimales.")
++                    .font(.footnote).foregroundColor(.red).padding(.horizontal)
++            }
++            #endif
+             actionButton
+         }
+         .background(Color(.secondarySystemGroupedBackground).shadow(radius: 5))
 diff --git a/LoopTests/Managers/CareReportBridgeTests.swift b/LoopTests/Managers/CareReportBridgeTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..6595b07c91a1da0e236f7568d19106570c8f7397
@@ -17848,6 +18277,64 @@ index 0000000000000000000000000000000000000000..6a3f387c70670e89746ce3159a5afb74
 +        XCTAssertNil(Deeplink(url: URL(string: "Loop://inconnu")))
 +    }
 +}
+diff --git a/LoopTests/Managers/DoseEnactorTests.swift b/LoopTests/Managers/DoseEnactorTests.swift
+index bf722ec8749ee08a671e6e94ff5aac9d2c1065e0..142a0de36aae4ebd8f223106e6b5db911ba775c2 100644
+--- a/LoopTests/Managers/DoseEnactorTests.swift
++++ b/LoopTests/Managers/DoseEnactorTests.swift
+@@ -150,29 +150,36 @@ class MockPumpManager: PumpManager {
+ }
+ 
+ class DoseEnactorTests: XCTestCase {
+-    func testBasalAndBolusDosedSerially() {
++    /// Vérification indépendante de la barrière V4, avec les mêmes données que le test historique.
++    func testV4BlocksAutomaticBolusAfterBasal() {
+         let enactor = DoseEnactor()
+-        let tempBasalRecommendation = TempBasalRecommendation(unitsPerHour: 0, duration: 0) // Cancel
+-        let recommendation = AutomaticDoseRecommendation(basalAdjustment: tempBasalRecommendation, bolusUnits: 1.5)
+-        let pumpManager = MockPumpManager()
+-        
+-        let tempBasalExpectation = expectation(description: "enactTempBasal called")
+-        pumpManager.enactTempBasalCalled = { (rate, duration) in
+-            tempBasalExpectation.fulfill()
++        let recommendation = AutomaticDoseRecommendation(basalAdjustment: .cancel, bolusUnits: 1.5)
++        let pump = MockPumpManager()
++        let basal = expectation(description: "Basale fictive demandée")
++        let done = expectation(description: "Fin du traitement")
++        pump.enactTempBasalCalled = { _, _ in basal.fulfill() }
++        pump.enactBolusCalled = { _, _ in XCTFail("Bolus automatique inattendu") }
++        enactor.enact(recommendation: recommendation, with: pump) { error in
++            XCTAssertNil(error)
++            done.fulfill()
+         }
++        wait(for: [basal, done], timeout: 5, enforceOrder: true)
++    }
+ 
+-        let bolusExpectation = expectation(description: "enactBolus called")
+-        pumpManager.enactBolusCalled = { (amount, automatic) in
+-            bolusExpectation.fulfill()
+-        }
+-        
+-        enactor.enact(recommendation: recommendation, with: pumpManager) { error in
++    // En V4, le second appel du test historique est interdit, même sans basale.
++    func testV4BlocksAutomaticBolusAlone() {
++        let pump = MockPumpManager()
++        pump.enactTempBasalCalled = { _, _ in XCTFail("Basale inattendue") }
++        pump.enactBolusCalled = { _, _ in XCTFail("Bolus automatique inattendu") }
++        let done = expectation(description: "Fin du traitement sans commande")
++        let recommendation = AutomaticDoseRecommendation(basalAdjustment: nil, bolusUnits: 1.5)
++        DoseEnactor().enact(recommendation: recommendation, with: pump) { error in
+             XCTAssertNil(error)
++            done.fulfill()
+         }
+-        
+-        wait(for: [tempBasalExpectation, bolusExpectation], timeout: 5, enforceOrder: true)
++        wait(for: [done], timeout: 5)
+     }
+-    
++
+     func testBolusDoesNotIssueIfTempBasalAdjustmentFailed() {
+         let enactor = DoseEnactor()
+         let tempBasalRecommendation = TempBasalRecommendation(unitsPerHour: 0, duration: 0) // Cancel
 diff --git a/LoopTests/Managers/EnteredMealTakeoverTests.swift b/LoopTests/Managers/EnteredMealTakeoverTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..8de5acb36e32c90829a9ee4debdc0c6bc9db0db9
@@ -17954,10 +18441,10 @@ index 0000000000000000000000000000000000000000..8de5acb36e32c90829a9ee4debdc0c6b
 +}
 diff --git a/LoopTests/Managers/LiveActivitySizeTests.swift b/LoopTests/Managers/LiveActivitySizeTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2eb9b4049b33ffa3ba87ae440a3f7cf41de2b434
+index 0000000000000000000000000000000000000000..0e4c13f6331ff348149bbec1eb69d43f75cd9491
 --- /dev/null
 +++ b/LoopTests/Managers/LiveActivitySizeTests.swift
-@@ -0,0 +1,486 @@
+@@ -0,0 +1,489 @@
 +//
 +//  LiveActivitySizeTests.swift
 +//  LoopTests
@@ -18006,7 +18493,10 @@ index 0000000000000000000000000000000000000000..2eb9b4049b33ffa3ba87ae440a3f7cf4
 +
 +    /// Prévision de Loop : un point toutes les 5 min, valeurs à pleine précision (17 chiffres en JSON).
 +    private func prediction(hours: Double) -> [Double] {
-+        (0...Int(hours * 12)).map { 140 + 45 * sin(Double($0) / 9.3) + 1 / 3 }
++        (0...Int(hours * 12)).map { index -> Double in
++            let wave = 45.0 * sin(Double(index) / 9.3)
++            return 140.0 + wave + 1.0 / 3.0
++        }
 +    }
 +
 +    private func brick(_ name: String, symbol: String?, emoji: String?, text: String, short: String, title: String) -> GluciproteBrick {
@@ -18444,6 +18934,629 @@ index 0000000000000000000000000000000000000000..2eb9b4049b33ffa3ba87ae440a3f7cf4
 +        gluciprote = island
 +    }
 +}
+diff --git a/LoopTests/Managers/LoopAlgorithmTests.swift b/LoopTests/Managers/LoopAlgorithmTests.swift
+index 6c512838720d060e7c7797be517ec14c2d0cef67..971c81585e337d2ebd0d3df6deadc5874668eec5 100644
+--- a/LoopTests/Managers/LoopAlgorithmTests.swift
++++ b/LoopTests/Managers/LoopAlgorithmTests.swift
+@@ -59,7 +59,19 @@ final class LoopAlgorithmTests: XCTestCase {
+         let url = bundle.url(forResource: "live_capture_input", withExtension: "json")!
+         let predictionInput = try! decoder.decode(LoopPredictionInput.self, from: try! Data(contentsOf: url))
+ 
++        #if targetEnvironment(simulator)
++        let date = try XCTUnwrap(predictionInput.glucoseHistory.last?.startDate)
++        let setting = InsulinActionHistory.initial(model: .rapidActingAdult).setting(at: date)
++        let historical = InsulinActionHistory.model(setting, type: .novolog)
++        let current = try LoopAlgorithm.generatePrediction(input: predictionInput)
++        let prediction = try LoopAlgorithm.$replayModel.withValue(historical) {
++            try LoopAlgorithm.generatePrediction(input: predictionInput)
++        }
++        XCTAssertNil(LoopAlgorithm.replayModel)
++        print("V100-functional current=\(current.glucose.count) historical=\(prediction.glucose.count) duration=\(historical.effectDuration)")
++        #else
+         let prediction = try LoopAlgorithm.generatePrediction(input: predictionInput)
++        #endif
+ 
+         let expectedPredictedGlucose = loadPredictedGlucoseFixture("live_capture_predicted_glucose")
+ 
+@@ -73,3 +85,50 @@ final class LoopAlgorithmTests: XCTestCase {
+         }
+     }
+ }
++
++#if targetEnvironment(simulator)
++@testable import Loop
++import LoopV4Kit
++
++extension LoopAlgorithmTests {
++    func testV100ThreeForecastsOnSameFixture() throws {
++        let decoder = JSONDecoder()
++        decoder.dateDecodingStrategy = .iso8601
++        let url = try XCTUnwrap(bundle.url(forResource: "live_capture_input", withExtension: "json"))
++        let input = try decoder.decode(LoopPredictionInput.self, from: Data(contentsOf: url))
++        let reference = loadPredictedGlucoseFixture("live_capture_predicted_glucose")
++        let current = try LoopAlgorithm.generatePrediction(input: input)
++        let date = try XCTUnwrap(input.glucoseHistory.last?.startDate)
++        let history = InsulinActionHistory.initial(model: .rapidActingAdult)
++        let dated = InsulinActionHistory.model(history.setting(at: date), type: .novolog)
++        let replay = try LoopAlgorithm.$replayModel.withValue(dated) {
++            try LoopAlgorithm.generatePrediction(input: input)
++        }
++        let points = input.glucoseHistory.map {
++            LoopV4Kit.GlucosePoint(date: $0.startDate, mgdl: $0.quantity.doubleValue(for: .milligramsPerDeciliter))
++        }
++        let carbs = input.carbEntries.map { CarbIntake(date: $0.startDate, grams: $0.quantity.doubleValue(for: .gram())) }
++        let shadow = GhostCustomForecast.compute(glucose: points, doses: input.doses, carbs: carbs,
++            meals: [], history: history, pumpInsulinType: .novolog, timeZone: TimeZone(identifier: "Europe/Paris")!)
++        func differences(_ values: [PredictedGlucoseValue]) -> Int {
++            zip(reference, values).filter { pair in
++                let a = pair.0.quantity.doubleValue(for: .milligramsPerDeciliter)
++                let b = pair.1.quantity.doubleValue(for: .milligramsPerDeciliter)
++                return pair.0.startDate != pair.1.startDate || abs(a - b) > 0.025
++            }.count + abs(values.count - reference.count)
++        }
++        XCTAssertFalse(current.glucose.isEmpty)
++        XCTAssertTrue(current.glucose.allSatisfy { $0.quantity.doubleValue(for: .milligramsPerDeciliter).isFinite })
++        let common = (shadow.full ?? []).filter { point in reference.contains { $0.startDate == point.date } }
++        if let full = shadow.full {
++            XCTAssertFalse(full.isEmpty)
++            XCTAssertTrue(full.allSatisfy { $0.mgdl.isFinite && $0.date > date })
++            XCTAssertFalse(common.isEmpty)
++        } else {
++            XCTAssertNotNil(shadow.note)
++        }
++        print("V100-three reference=\(reference.count) current=\(current.glucose.count) currentDiff=\(differences(current.glucose)) datedDiff=\(differences(replay.glucose)) ghost=\(shadow.full?.count ?? -1) common=\(common.count)")
++        XCTAssertEqual(differences(replay.glucose), 0)
++    }
++}
++#endif
+diff --git a/LoopTests/Managers/LoopDataManagerDosingTests.swift b/LoopTests/Managers/LoopDataManagerDosingTests.swift
+index a1f26a0e923faae06beb6f1f7b7b81cc00cc70c0..e8e52a62da3e7e12a8085abb64fa0f771532edc1 100644
+--- a/LoopTests/Managers/LoopDataManagerDosingTests.swift
++++ b/LoopTests/Managers/LoopDataManagerDosingTests.swift
+@@ -103,6 +103,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+         doseStore.basalProfile = basalRateSchedule
+         doseStore.basalProfileApplyingOverrideHistory = doseStore.basalProfile
+         doseStore.sensitivitySchedule = insulinSensitivitySchedule
++        doseStore.scenarioClock = currentDate
+         doseStore.doseHistory = predictionInput.doses
+         doseStore.lastAddedPumpData = predictionInput.doses.last!.startDate
+         let carbStore = MockCarbStore()
+@@ -132,6 +133,11 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+             trustedTimeOffset: { 0 }
+         )
+ 
++        // L’initialisation du gestionnaire installe son historique et réécrit la fenêtre du magasin.
++        let originalDuration = doseStore.longestEffectDuration
++        let simulatedDuration = doseStore.insulinModelProvider.model(for: .novolog, at: currentDate).effectDuration
++        print("V100-window initial=\(originalDuration) scenario=\(simulatedDuration)")
++        doseStore.longestEffectDuration = simulatedDuration
+         let expectedPredictedGlucose = loadPredictedGlucoseFixture("live_capture_predicted_glucose")
+ 
+         let updateGroup = DispatchGroup()
+@@ -158,7 +164,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+ 
+ 
+     func testFlatAndStable() {
+-        setUp(for: .flatAndStable)
++        setUp(for: .flatAndStable, useScenarioClock: true)
+         let predictedGlucoseOutput = loadLocalDateGlucoseEffect("flat_and_stable_predicted_glucose")
+ 
+         let updateGroup = DispatchGroup()
+@@ -187,7 +193,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+     }
+     
+     func testHighAndStable() {
+-        setUp(for: .highAndStable)
++        setUp(for: .highAndStable, useScenarioClock: true)
+         let predictedGlucoseOutput = loadLocalDateGlucoseEffect("high_and_stable_predicted_glucose")
+ 
+         let updateGroup = DispatchGroup()
+@@ -214,7 +220,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+     }
+     
+     func testHighAndFalling() {
+-        setUp(for: .highAndFalling)
++        setUp(for: .highAndFalling, useScenarioClock: true)
+         let predictedGlucoseOutput = loadLocalDateGlucoseEffect("high_and_falling_predicted_glucose")
+ 
+         let updateGroup = DispatchGroup()
+@@ -241,7 +247,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+     }
+     
+     func testHighAndRisingWithCOB() {
+-        setUp(for: .highAndRisingWithCOB)
++        setUp(for: .highAndRisingWithCOB, useScenarioClock: true)
+         let predictedGlucoseOutput = loadLocalDateGlucoseEffect("high_and_rising_with_cob_predicted_glucose")
+ 
+         let updateGroup = DispatchGroup()
+@@ -391,8 +397,48 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+         NotificationCenter.default.removeObserver(observer)
+     }
+ 
+-    func testOpenLoopCancelsTempBasal() {
+-        let dose = DoseEntry(type: .tempBasal, startDate: Date(), value: 1.0, unit: .unitsPerHour)
++    // L’annulation et ses assertions historiques restent exercées au-dessus du profil.
++    func testOpenLoopKeepsEqualBasal() { verifyKeptBasal(rate: 1.0) }
++    func testOpenLoopKeepsLowerBasal() { verifyKeptBasal(rate: 0.5) }
++    func testOpenLoopKeepsBasalWithoutProfile() { verifyKeptBasal(rate: 5, unknown: true) }
++
++    private func verifyKeptBasal(rate: Double, unknown: Bool = false) {
++        let dose = DoseEntry(type: .tempBasal, startDate: Date(), value: rate, unit: .unitsPerHour)
++        setUp(for: .highAndStable, basalDeliveryState: .tempBasal(dose))
++        waitOnDataQueue()
++        XCTAssertEqual(loopDataManager.settings.basalRateSchedule?.value(at: now), 1.0)
++        if unknown {
++            loopDataManager.mutateSettings { $0.basalRateSchedule = nil }
++            waitOnDataQueue()
++            XCTAssertNil(loopDataManager.settings.basalRateSchedule)
++            let checked = expectation(description: "Profil absent signalé")
++            loopDataManager.getLoopState { _, state in
++                XCTAssertNil(state.predictedGlucose)
++                XCTAssertNil(state.recommendedAutomaticDose)
++                if case .configurationError(.basalRateSchedule)? = state.error {
++                    checked.fulfill()
++                } else {
++                    XCTFail("Erreur de configuration attendue, reçu \(String(describing: state.error))")
++                    checked.fulfill()
++                }
++            }
++            wait(for: [checked], timeout: 3)
++        }
++        let delegate = MockDelegate()
++        loopDataManager.delegate = delegate
++        XCTAssertTrue(automaticDosingStatus.automaticDosingEnabled)
++        automaticDosingStatus.automaticDosingEnabled = false
++        let tick = expectation(description: "Passage en boucle ouverte")
++        DispatchQueue.main.async { tick.fulfill() }
++        wait(for: [tick], timeout: 2)
++        waitOnDataQueue()
++        XCTAssertFalse(automaticDosingStatus.automaticDosingEnabled)
++        XCTAssertNil(delegate.recommendation)
++        XCTAssertTrue(dosingDecisionStore.dosingDecisions.isEmpty)
++    }
++
++    func testReceivedUnreliableCGMReadingCancelsTempBasal() {
++        let dose = DoseEntry(type: .tempBasal, startDate: Date(), value: 5.0, unit: .unitsPerHour)
+         setUp(for: .highAndStable, basalDeliveryState: .tempBasal(dose))
+         waitOnDataQueue()
+         let delegate = MockDelegate()
+@@ -401,17 +447,18 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+         let observer = NotificationCenter.default.addObserver(forName: .LoopDataUpdated, object: nil, queue: nil) { _ in
+             exp.fulfill()
+         }
+-        automaticDosingStatus.automaticDosingEnabled = false
++        loopDataManager.receivedUnreliableCGMReading()
+         wait(for: [exp], timeout: 1.0)
+         let expectedAutomaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: .cancel)
+         XCTAssertEqual(delegate.recommendation, expectedAutomaticDoseRecommendation)
+         XCTAssertEqual(dosingDecisionStore.dosingDecisions.count, 1)
+-        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].reason, "automaticDosingDisabled")
+-        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].automaticDoseRecommendation, expectedAutomaticDoseRecommendation)
++        XCTAssertEqual(dosingDecisionStore.dosingDecisions.first?.reason, "unreliableCGMData")
++        XCTAssertEqual(dosingDecisionStore.dosingDecisions.first?.automaticDoseRecommendation, expectedAutomaticDoseRecommendation)
+         NotificationCenter.default.removeObserver(observer)
+     }
+ 
+-    func testReceivedUnreliableCGMReadingCancelsTempBasal() {
++    /// Contrôle positif distinct de la consigne égale au profil dans le scénario historique.
++    func testOpenLoopCancelsTempBasalAboveSchedule() {
+         let dose = DoseEntry(type: .tempBasal, startDate: Date(), value: 5.0, unit: .unitsPerHour)
+         setUp(for: .highAndStable, basalDeliveryState: .tempBasal(dose))
+         waitOnDataQueue()
+@@ -421,18 +468,17 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+         let observer = NotificationCenter.default.addObserver(forName: .LoopDataUpdated, object: nil, queue: nil) { _ in
+             exp.fulfill()
+         }
+-        loopDataManager.receivedUnreliableCGMReading()
++        defer { NotificationCenter.default.removeObserver(observer) }
++        automaticDosingStatus.automaticDosingEnabled = false
+         wait(for: [exp], timeout: 1.0)
+-        let expectedAutomaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: .cancel)
+-        XCTAssertEqual(delegate.recommendation, expectedAutomaticDoseRecommendation)
++        XCTAssertEqual(delegate.recommendation, AutomaticDoseRecommendation(basalAdjustment: .cancel))
+         XCTAssertEqual(dosingDecisionStore.dosingDecisions.count, 1)
+-        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].reason, "unreliableCGMData")
+-        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].automaticDoseRecommendation, expectedAutomaticDoseRecommendation)
+-        NotificationCenter.default.removeObserver(observer)
++        XCTAssertEqual(dosingDecisionStore.dosingDecisions.first?.reason, "automaticDosingDisabled")
++        XCTAssertEqual(dosingDecisionStore.dosingDecisions.first?.automaticDoseRecommendation, AutomaticDoseRecommendation(basalAdjustment: .cancel))
+     }
+ 
+-    func testLoopEnactsTempBasalWithoutManualBolusRecommendation() {
+-        setUp(for: .highAndStable)
++    func testLoopRecordsTempBasalWithoutAutomaticEnactmentOnSimulator() {
++        setUp(for: .highAndStable, useScenarioClock: true)
+         waitOnDataQueue()
+         let delegate = MockDelegate()
+         loopDataManager.delegate = delegate
+@@ -443,7 +489,9 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+         loopDataManager.loop()
+         wait(for: [exp], timeout: 1.0)
+         let expectedAutomaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: TempBasalRecommendation(unitsPerHour: 4.55, duration: .minutes(30)))
+-        XCTAssertEqual(delegate.recommendation, expectedAutomaticDoseRecommendation)
++        // Même recommandation au journal, aucun appel du délégué dans la configuration V4 non pilotée.
++        XCTAssertFalse(loopDataManager.v4LoopDrivesAutomatically)
++        XCTAssertNil(delegate.recommendation)
+         XCTAssertEqual(dosingDecisionStore.dosingDecisions.count, 1)
+         if dosingDecisionStore.dosingDecisions.count == 1 {
+             XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].reason, "loop")
+@@ -455,7 +503,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+     }
+ 
+     func testLoopRecommendsTempBasalWithoutEnactingIfOpenLoop() {
+-        setUp(for: .highAndStable)
++        setUp(for: .highAndStable, useScenarioClock: true)
+         automaticDosingStatus.automaticDosingEnabled = false
+         waitOnDataQueue()
+         let delegate = MockDelegate()
+@@ -464,20 +512,21 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+         let observer = NotificationCenter.default.addObserver(forName: .LoopCompleted, object: nil, queue: nil) { _ in
+             exp.fulfill()
+         }
++        defer { NotificationCenter.default.removeObserver(observer) }
+         loopDataManager.loop()
+-        wait(for: [exp], timeout: 1.0)
++        wait(for: [exp], timeout: 5.0)
+         let expectedAutomaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: TempBasalRecommendation(unitsPerHour: 4.55, duration: .minutes(30)))
+         XCTAssertNil(delegate.recommendation)
+         XCTAssertEqual(dosingDecisionStore.dosingDecisions.count, 1)
+-        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].reason, "loop")
+-        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].automaticDoseRecommendation, expectedAutomaticDoseRecommendation)
+-        XCTAssertNil(dosingDecisionStore.dosingDecisions[0].manualBolusRecommendation)
+-        XCTAssertNil(dosingDecisionStore.dosingDecisions[0].manualBolusRequested)
+-        NotificationCenter.default.removeObserver(observer)
++        guard let decision = dosingDecisionStore.dosingDecisions.first else { return XCTFail("Décision absente après la boucle fictive") }
++        XCTAssertEqual(decision.reason, "loop")
++        XCTAssertEqual(decision.automaticDoseRecommendation, expectedAutomaticDoseRecommendation)
++        XCTAssertNil(decision.manualBolusRecommendation)
++        XCTAssertNil(decision.manualBolusRequested)
+     }
+ 
+     func testLoopGetStateRecommendsManualBolus() {
+-        setUp(for: .highAndStable)
++        setUp(for: .highAndStable, useScenarioClock: true)
+         let exp = expectation(description: #function)
+         var recommendedBolus: ManualBolusRecommendation?
+         loopDataManager.getLoopState { (_, loopState) in
+@@ -489,7 +538,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+     }
+ 
+     func testLoopGetStateRecommendsManualBolusWithMomentum() {
+-        setUp(for: .highAndRisingWithCOB)
++        setUp(for: .highAndRisingWithCOB, useScenarioClock: true)
+         let exp = expectation(description: #function)
+         var recommendedBolus: ManualBolusRecommendation?
+         loopDataManager.getLoopState { (_, loopState) in
+@@ -501,7 +550,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+     }
+ 
+     func testLoopGetStateRecommendsManualBolusWithoutMomentum() {
+-        setUp(for: .highAndRisingWithCOB)
++        setUp(for: .highAndRisingWithCOB, useScenarioClock: true)
+         let exp = expectation(description: #function)
+         var recommendedBolus: ManualBolusRecommendation?
+         loopDataManager.getLoopState { (_, loopState) in
+@@ -571,7 +620,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+     func testAutoBolusMaxIOBClamping() {
+         /// `maxBolus` is set to clamp the automatic dose
+         /// Autobolus without clamping: 0.65 U. Clamped recommendation: 0.2 U.
+-        setUp(for: .highAndRisingWithCOB, maxBolus: 5, dosingStrategy: .automaticBolus)
++        setUp(for: .highAndRisingWithCOB, maxBolus: 5, dosingStrategy: .automaticBolus, useScenarioClock: true)
+ 
+         // This sets up dose rounding
+         let delegate = MockDelegate()
+@@ -609,7 +658,7 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+     func testTempBasalMaxIOBClamping() {
+         /// `maximumBolus` is set to 5U to clamp max IOB at 10U
+         /// Without clamping: 4.25 U/hr. Clamped recommendation: 2.0 U/hr.
+-        setUp(for: .highAndRisingWithCOB, maxBolus: 5)
++        setUp(for: .highAndRisingWithCOB, maxBolus: 5, useScenarioClock: true)
+ 
+         // This sets up dose rounding
+         let delegate = MockDelegate()
+@@ -645,3 +694,250 @@ class LoopDataManagerDosingTests: LoopDataManagerTests {
+     }
+ 
+ }
++
++extension LoopDataManagerDosingTests {
++    /// Réutilise les files de Loop et la pompe fictive, sans instancier DeviceDataManager.
++    func testOffMealFirstWaitRevokes() { replayRequest(changeAt: 1) }
++    func testOffMealSecondWaitRevokes() { replayRequest(changeAt: 2) }
++    func testOffMealUnchangedMockOnly() { replayRequest(changeAt: 0) }
++
++    private func replayRequest(changeAt: Int) {
++        setUp(for: .highAndStable)
++        waitOnDataQueue()
++        let pump = MockPumpManager()
++        let done = expectation(description: "Fin du rejeu et contrôle de la demande")
++        let manager = loopDataManager!
++        let mockUnits = 1.0
++        let request = DoseEntry(type: .bolus, startDate: now, value: mockUnits, unit: .units, isMutable: true)
++        let call = expectation(description: "Appel fictif uniquement pour le témoin")
++        call.isInverted = changeAt != 0
++        pump.enactBolusCalled = { _, _ in call.fulfill() }
++        func checkClean() {
++            manager.v4BolusRequestPending { pending in
++                XCTAssertFalse(pending)
++                done.fulfill()
++            }
++        }
++        manager.v4BolusRequestPending { pending in
++            XCTAssertFalse(pending)
++            let firstRevision = changeAt == 1 ? 2 : 1
++            guard firstRevision == 1 else { checkClean(); return }
++            manager.addRequestedBolus(request) {
++                let latestRevision = changeAt == 2 ? 2 : firstRevision
++                if latestRevision != 1 {
++                    manager.bolusRequestFailed(MockPumpManagerError.failed) { checkClean() }
++                    return
++                }
++                pump.enactBolus(units: mockUnits, activationType: .automatic) { error in
++                    XCTAssertNil(error)
++                    // Le témoin se termine sans inscription de délivrance dans le magasin fictif.
++                    manager.bolusRequestFailed(MockPumpManagerError.failed) { checkClean() }
++                }
++            }
++        }
++        wait(for: [done], timeout: 3)
++        wait(for: [call], timeout: 0.1)
++    }
++}
++
++extension LoopDataManagerDosingTests {
++    func testProfileRecoveryAfterMissingSettings() throws { try verifyRecovery(dropStore: false) }
++    func testProfileRecoveryAfterMissingStore() throws { try verifyRecovery(dropStore: true) }
++
++    private func verifyRecovery(dropStore: Bool) throws {
++        setUp(for: .highAndStable, useScenarioClock: true)
++        let store = try XCTUnwrap(replayDoses)
++        let saved = try XCTUnwrap(loopDataManager.settings.basalRateSchedule)
++        let delegate = MockDelegate()
++        loopDataManager.delegate = delegate
++        func check(_ ready: Bool) {
++            let done = expectation(description: ready ? "Profil utilisable" : "Calcul bloqué")
++            loopDataManager.getLoopState { _, state in
++                if ready {
++                    XCTAssertNil(state.error)
++                    XCTAssertNotNil(state.predictedGlucose)
++                    XCTAssertNotNil(state.recommendedAutomaticDose)
++                } else {
++                    if case .configurationError(.basalRateSchedule)? = state.error {} else {
++                        XCTFail("Erreur du profil attendue")
++                    }
++                    XCTAssertNil(state.predictedGlucose)
++                    XCTAssertNil(state.recommendedAutomaticDose)
++                }
++                done.fulfill()
++            }
++            wait(for: [done], timeout: 5)
++            XCTAssertNil(delegate.recommendation)
++        }
++        check(true)
++        if dropStore { store.basalProfileApplyingOverrideHistory = nil }
++        else { loopDataManager.mutateSettings { $0.basalRateSchedule = nil } }
++        check(false)
++        store.basalProfileApplyingOverrideHistory = nil
++        loopDataManager.mutateSettings { $0.basalRateSchedule = nil }
++        check(false)
++        if dropStore { loopDataManager.mutateSettings { $0.basalRateSchedule = saved } }
++        else { store.basalProfileApplyingOverrideHistory = saved }
++        check(false)
++        store.basalProfileApplyingOverrideHistory = saved
++        loopDataManager.mutateSettings { $0.basalRateSchedule = saved }
++        check(true)
++    }
++
++    func testOffMealSampleChangesDuringFirstWait() throws { try verifySensorReplay(at: 1) }
++    func testOffMealSampleChangesDuringSecondWait() throws { try verifySensorReplay(at: 2) }
++    func testOffMealSampleUnchangedControl() throws { try verifySensorReplay(at: 0) }
++
++    private func verifySensorReplay(at stage: Int) throws {
++        setUp(for: .highAndStable, useScenarioClock: true)
++        waitOnDataQueue(timeout: 5)
++        let store = try XCTUnwrap(replayGlucose)
++        let manager = try XCTUnwrap(loopDataManager)
++        let base = try XCTUnwrap(now)
++        let pump = MockPumpManager()
++        func sample(_ reading: Double, _ offset: Double) -> StoredGlucoseSample {
++            let t = base.addingTimeInterval(offset)
++            return StoredGlucoseSample(sample: HKQuantitySample(
++                type: HKQuantityType.quantityType(forIdentifier: .bloodGlucose)!,
++                quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: reading), start: t, end: t))
++        }
++        store.storedGlucose = [sample(210, 0)]
++        let start = try XCTUnwrap(store.latestGlucose)
++        let complete = expectation(description: "Retour à l’état sans demande")
++        let requested = expectation(description: "Uniquement le témoin rejoint la pompe fictive")
++        requested.isInverted = stage != 0
++        pump.enactBolusCalled = { _, _ in requested.fulfill() }
++        func verify(_ boundary: Int) -> Bool {
++            if boundary == stage { store.storedGlucose?.append(sample(99, Double(boundary))) }
++            guard let fresh = store.latestGlucose else { return false }
++            let value = fresh.quantity.doubleValue(for: .milligramsPerDeciliter)
++            if boundary == stage { XCTAssertEqual(value, 99) }
++            return value.isFinite && value >= 100 && fresh.startDate == start.startDate
++        }
++        func finish() {
++            manager.v4BolusRequestPending { pending in
++                XCTAssertFalse(pending)
++                complete.fulfill()
++            }
++        }
++        manager.v4BolusRequestPending { pending in
++            XCTAssertFalse(pending)
++            guard verify(1) else { finish(); return }
++            let item = DoseEntry(type: .bolus, startDate: base, value: 1, unit: .units, isMutable: true)
++            manager.addRequestedBolus(item) {
++                if verify(2) {
++                    pump.enactBolus(units: 1, activationType: .automatic) { error in XCTAssertNil(error) }
++                }
++                manager.bolusRequestFailed(MockPumpManagerError.failed) { finish() }
++            }
++        }
++        wait(for: [complete], timeout: 5)
++        wait(for: [requested], timeout: 0.1)
++    }
++}
++
++#if targetEnvironment(simulator)
++import enum LoopV4Kit.ClosedCorrectionPolicy
++import enum LoopV4Kit.AutoSendRecheck
++import class LoopV4Kit.AutoSendReservation
++
++extension LoopDataManagerDosingTests {
++    private enum Change { case first, second, lost, same, stable }
++    func testDailyOffMealFirstReading() throws { try exerciseDaily(.first) }
++    func testDailyOffMealLateReading() throws { try exerciseDaily(.second) }
++    func testDailyOffMealLossOfSignal() throws { try exerciseDaily(.lost) }
++    func testDailyOffMealSameValueNewTime() throws { try exerciseDaily(.same) }
++    func testDailyOffMealControl() throws { try exerciseDaily(.stable) }
++
++    /// Comparaison sur la file de Loop avec un magasin et un destinataire exclusivement fictifs.
++    private func exerciseDaily(_ change: Change) throws {
++        setUp(for: .highAndStable, useScenarioClock: true)
++        waitOnDataQueue(timeout: 5)
++        let store = try XCTUnwrap(replayGlucose)
++        let manager = try XCTUnwrap(loopDataManager)
++        let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Paris"))
++        let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-19T14:00:00Z"))
++        let pump = MockPumpManager()
++        func sample(_ value: Double, _ offset: Double) -> StoredGlucoseSample {
++            let time = instant.addingTimeInterval(offset)
++            return StoredGlucoseSample(sample: HKQuantitySample(
++                type: HKQuantityType.quantityType(forIdentifier: .bloodGlucose)!,
++                quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: value), start: time, end: time))
++        }
++        store.storedGlucose = [sample(210, 0)]
++        let first = try XCTUnwrap(store.latestGlucose)
++        func policy(_ value: Double?, at time: Date) -> ClosedCorrectionPolicy.Decision {
++            ClosedCorrectionPolicy.decide(mode: .closed, glucose: value, predicted30: 250,
++                correction: 1, inMealWindow: false, sensitivity: 40, insulinOnBoard: 0,
++                lastInjected: nil, now: time, timeZone: zone)
++        }
++        let start = policy(first.quantity.doubleValue(for: .milligramsPerDeciliter), at: instant)
++        guard case .send(let simulatedUnits) = start else { return XCTFail("Décision témoin absente") }
++        let reservation = AutoSendReservation()
++        let token = try XCTUnwrap(reservation.acquire(uptime: 100))
++        let done = expectation(description: "Fin du scénario hors repas")
++        let command = expectation(description: "Appel du destinataire fictif")
++        command.isInverted = change != .stable
++        pump.enactBolusCalled = { value, _ in
++            XCTAssertEqual(value, simulatedUnits)
++            command.fulfill()
++        }
++        func canContinue(_ stage: Int) -> Bool {
++            let elapsed = Double(stage)
++            if (change == .first && stage == 1) || (change == .second && stage == 2) {
++                store.storedGlucose?.append(sample(99, elapsed))
++            } else if change == .lost && stage == 2 {
++                store.storedGlucose = []
++            } else if change == .same && stage == 2 {
++                store.storedGlucose?.append(sample(210, elapsed))
++            }
++            let at = instant.addingTimeInterval(elapsed)
++            let current = store.latestGlucose
++            let age = current.map { at.timeIntervalSince($0.startDate) }
++            let refused = AutoSendRecheck.lastMoment(reservation: reservation, token: token,
++                mode: .closed, isCorrection: true, pumpPiloted: true, glucoseAge: age,
++                now: at, timeZone: zone, uptime: 100 + elapsed)
++            if current == nil { XCTAssertNotNil(refused); return false }
++            XCTAssertNil(refused)
++            guard refused == nil, let current else { return false }
++            let reading = current.quantity.doubleValue(for: .milligramsPerDeciliter)
++            let refreshed = policy(reading, at: at)
++            if reading == 99 {
++                if case .send = refreshed { XCTFail("Correction autonome inattendue") }
++            }
++            // Règle expérimentale locale au test. Aucune modification du pilote.
++            return reading.isFinite && reading >= 100 && current.startDate == first.startDate
++                && current.quantity == first.quantity && refreshed == start
++        }
++        func end() {
++            reservation.release(token)
++            manager.v4BolusRequestPending { pending in
++                XCTAssertFalse(pending)
++                XCTAssertFalse(reservation.isHeld(uptime: 103))
++                XCTAssertNotNil(reservation.acquire(uptime: 104).map { next in
++                    reservation.release(next)
++                    return next
++                })
++                done.fulfill()
++            }
++        }
++        manager.v4BolusRequestPending { pending in
++            XCTAssertFalse(pending)
++            guard !pending, canContinue(1) else { end(); return }
++            let request = DoseEntry(type: .bolus, startDate: instant, value: simulatedUnits, unit: .units, isMutable: true)
++            manager.addRequestedBolus(request) {
++                guard canContinue(2) else {
++                    manager.bolusRequestFailed(MockPumpManagerError.failed) { end() }
++                    return
++                }
++                pump.enactBolus(units: simulatedUnits, activationType: .automatic) { error in
++                    XCTAssertNil(error)
++                    manager.bolusConfirmed { end() }
++                }
++            }
++        }
++        wait(for: [done], timeout: 5)
++        wait(for: [command], timeout: 0.1)
++    }
++}
++#endif
+diff --git a/LoopTests/Managers/LoopDataManagerTests.swift b/LoopTests/Managers/LoopDataManagerTests.swift
+index 32c7d66f1979a3b6b374a091e7f5826c3992d7f6..3c95c2f602d5cdff6e848841523abb8faf40795c 100644
+--- a/LoopTests/Managers/LoopDataManagerTests.swift
++++ b/LoopTests/Managers/LoopDataManagerTests.swift
+@@ -118,6 +118,8 @@ class LoopDataManagerTests: XCTestCase {
+     }
+     
+     // MARK: Mock stores
++    weak var replayDoses: MockDoseStore?
++    weak var replayGlucose: MockGlucoseStore?
+     var now: Date!
+     var dosingDecisionStore: MockDosingDecisionStore!
+     var automaticDosingStatus: AutomaticDosingStatus!
+@@ -127,7 +129,8 @@ class LoopDataManagerTests: XCTestCase {
+                basalDeliveryState: PumpManagerStatus.BasalDeliveryState? = nil,
+                maxBolus: Double = 10,
+                maxBasalRate: Double = 5.0,
+-               dosingStrategy: AutomaticDosingStrategy = .tempBasalOnly)
++               dosingStrategy: AutomaticDosingStrategy = .tempBasalOnly,
++               useScenarioClock: Bool = false)
+     {
+         let basalRateSchedule = loadBasalRateScheduleFixture("basal_profile")
+         let insulinSensitivitySchedule = InsulinSensitivitySchedule(
+@@ -163,12 +166,15 @@ class LoopDataManagerTests: XCTestCase {
+         doseStore.basalProfileApplyingOverrideHistory = doseStore.basalProfile
+         doseStore.sensitivitySchedule = insulinSensitivitySchedule
+         let glucoseStore = MockGlucoseStore(for: test)
++        replayDoses = doseStore
++        replayGlucose = glucoseStore
+         let carbStore = MockCarbStore(for: test)
+         carbStore.insulinSensitivityScheduleApplyingOverrideHistory = insulinSensitivitySchedule
+         carbStore.carbRatioSchedule = carbRatioSchedule
+         
+         let currentDate = glucoseStore.latestGlucose!.startDate
+         now = currentDate
++        if useScenarioClock { doseStore.scenarioClock = currentDate }
+         
+         dosingDecisionStore = MockDosingDecisionStore()
+         automaticDosingStatus = AutomaticDosingStatus(automaticDosingEnabled: true, isAutomaticDosingAllowed: true)
+@@ -189,6 +195,12 @@ class LoopDataManagerTests: XCTestCase {
+             automaticDosingStatus: automaticDosingStatus,
+             trustedTimeOffset: { 0 }
+         )
++        if useScenarioClock {
++            let provider = doseStore.insulinModelProvider
++            XCTAssertEqual(provider.model(for: .novolog).effectDuration,
++                           provider.model(for: .novolog, at: currentDate).effectDuration,
++                           "La recommandation et le scénario doivent utiliser la même horloge.")
++        }
+     }
+     
+     override func tearDownWithError() throws {
 diff --git a/LoopTests/Managers/LoopKitArchiverTests.swift b/LoopTests/Managers/LoopKitArchiverTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..75a0f78c086430f12930b55aea297bf2a9619283
@@ -18626,10 +19739,10 @@ index 0000000000000000000000000000000000000000..75a0f78c086430f12930b55aea297bf2
 +}
 diff --git a/LoopTests/Managers/PumpCheckCenterTests.swift b/LoopTests/Managers/PumpCheckCenterTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ae34313d84a936c7d76bd20d216fbb1a35f6fcbb
+index 0000000000000000000000000000000000000000..cb7b3d7456f6e04cf6ba0354cf883d73426de50e
 --- /dev/null
 +++ b/LoopTests/Managers/PumpCheckCenterTests.swift
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,294 @@
 +//
 +//  PumpCheckCenterTests.swift
 +//  LoopTests
@@ -18888,6 +20001,42 @@ index 0000000000000000000000000000000000000000..ae34313d84a936c7d76bd20d216fbb1a
 +        XCTAssertTrue(corrector.applied.isEmpty)
 +    }
 +}
++
++#if targetEnvironment(simulator)
++final class V100ReviewRouteTests: XCTestCase {
++    func testColdStartWaitsForActivation() {
++        var route = V100ReviewRoute()
++        route.receive("demande")
++        for _ in 0..<120 { XCTAssertNil(route.beginIfReady(false)) }
++        XCTAssertEqual(route.pending, "demande")
++        XCTAssertEqual(route.beginIfReady(true), "demande")
++        route.finish("demande", displayed: true)
++        XCTAssertNil(route.beginIfReady(true))
++    }
++    func testDuplicateTapAndFailedPresentation() {
++        var route = V100ReviewRoute()
++        route.receive("A")
++        XCTAssertEqual(route.beginIfReady(true), "A")
++        route.receive("A")
++        XCTAssertNil(route.beginIfReady(true))
++        route.finish("A", displayed: false)
++        XCTAssertEqual(route.beginIfReady(true), "A")
++        route.finish("A", displayed: true)
++        XCTAssertNil(route.pending)
++    }
++    func testNewTapIsNotOverwrittenByOldFailure() {
++        var route = V100ReviewRoute()
++        route.receive("A")
++        XCTAssertEqual(route.beginIfReady(true), "A")
++        route.receive("B")
++        route.receive(" ")
++        route.finish("A", displayed: false)
++        XCTAssertEqual(route.beginIfReady(true), "B")
++        route.finish("B", displayed: true)
++        XCTAssertNil(route.pending)
++    }
++}
++#endif
 diff --git a/LoopTests/Managers/PumpCheckCorrectionTests.swift b/LoopTests/Managers/PumpCheckCorrectionTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..f93b06de452287d4224613c8c03199f6370511cc
@@ -19115,11 +20264,60 @@ index 0000000000000000000000000000000000000000..f93b06de452287d4224613c8c03199f6
 +        XCTAssertTrue(lines.first { $0.kind == .pumpCorrection }?.summary.hasSuffix("(annulée)") == true)
 +    }
 +}
+diff --git a/LoopTests/Mock Stores/MockDoseStore.swift b/LoopTests/Mock Stores/MockDoseStore.swift
+index 207596f31b8c99c3d161c3f2f3ec6b7102b7d196..914414013923867eab3f7ff2411c8e3ca966c225 100644
+--- a/LoopTests/Mock Stores/MockDoseStore.swift	
++++ b/LoopTests/Mock Stores/MockDoseStore.swift	
+@@ -10,6 +10,18 @@ import HealthKit
+ import LoopKit
+ @testable import Loop
+ 
++/// Seul le choix de l’horloge change. Les requêtes déjà datées gardent leur date.
++private struct ScenarioClockProvider: InsulinModelProvider {
++    let source: InsulinModelProvider
++    let instant: Date
++    func model(for type: InsulinType?) -> InsulinModel {
++        source.model(for: type, at: instant)
++    }
++    func model(for type: InsulinType?, at date: Date) -> InsulinModel {
++        source.model(for: type, at: date)
++    }
++}
++
+ class MockDoseStore: DoseStoreProtocol {
+     var doseHistory: [DoseEntry]?
+     var sensitivitySchedule: InsulinSensitivitySchedule?
+@@ -38,7 +50,16 @@ class MockDoseStore: DoseStoreProtocol {
+     var basalProfile: BasalRateSchedule?
+     
+     // Default to the adult exponential insulin model
+-    var insulinModelProvider: InsulinModelProvider = StaticInsulinModelProvider(ExponentialInsulinModelPreset.rapidActingAdult)
++    // Les autres tests continuent à utiliser le modèle fourni par Loop.
++    var scenarioClock: Date?
++    private var configuredModel: InsulinModelProvider = StaticInsulinModelProvider(ExponentialInsulinModelPreset.rapidActingAdult)
++    var insulinModelProvider: InsulinModelProvider {
++        get {
++            if let scenarioClock { return ScenarioClockProvider(source: configuredModel, instant: scenarioClock) }
++            return configuredModel
++        }
++        set { configuredModel = newValue }
++    }
+ 
+     var longestEffectDuration: TimeInterval = ExponentialInsulinModelPreset.rapidActingAdult.effectDuration
+ 
 diff --git a/LoopTests/ViewModels/BolusEntryViewModelTests.swift b/LoopTests/ViewModels/BolusEntryViewModelTests.swift
-index 7f2c421ebf5eaf83107b8e8656f27fb5e4e2c461..b89f66c90865408bde102988718b729acd4a121e 100644
+index 7f2c421ebf5eaf83107b8e8656f27fb5e4e2c461..a6afb5e571da5306a5246c57e73d45e168a9ab8a 100644
 --- a/LoopTests/ViewModels/BolusEntryViewModelTests.swift
 +++ b/LoopTests/ViewModels/BolusEntryViewModelTests.swift
-@@ -184,6 +184,49 @@ class BolusEntryViewModelTests: XCTestCase {
+@@ -16,6 +16,7 @@ import XCTest
+ 
+ @MainActor
+ class BolusEntryViewModelTests: XCTestCase {
++    private var frenchRegion: Bool { Locale.current.regionCode == "FR" }
+    
+     // Some of the tests depend on a date on the hour
+     static let now = ISO8601DateFormatter().date(from: "2020-03-11T07:00:00-0700")!
+@@ -184,6 +185,49 @@ class BolusEntryViewModelTests: XCTestCase {
          })
      }
      
@@ -19169,6 +20367,167 @@ index 7f2c421ebf5eaf83107b8e8656f27fb5e4e2c461..b89f66c90865408bde102988718b729a
      func testManualEntryClearsEnteredBolus() throws {
          bolusEntryViewModel.enteredBolus = Self.exampleBolusQuantity
          bolusEntryViewModel.manualGlucoseQuantity = Self.exampleManualGlucoseQuantity
+@@ -678,21 +722,21 @@ class BolusEntryViewModelTests: XCTestCase {
+     func testCarbEntryAmountAndEmojiString() async throws {
+         await setUpViewModel(originalCarbEntry: mockOriginalCarbEntry, potentialCarbEntry: mockPotentialCarbEntry)
+ 
+-        XCTAssertEqual("234 g foodType", bolusEntryViewModel.carbEntryAmountAndEmojiString)
++        XCTAssertEqual(frenchRegion ? "234 g foodType" : "234 g foodType", bolusEntryViewModel.carbEntryAmountAndEmojiString)
+     }
+     
+     func testCarbEntryAmountAndEmojiStringNoFoodType() async throws {
+         let potentialCarbEntry = NewCarbEntry(quantity: BolusEntryViewModelTests.exampleCarbQuantity, startDate: Self.exampleStartDate, foodType: nil, absorptionTime: 1)
+         await setUpViewModel(originalCarbEntry: mockOriginalCarbEntry, potentialCarbEntry: potentialCarbEntry)
+ 
+-        XCTAssertEqual("234 g", bolusEntryViewModel.carbEntryAmountAndEmojiString)
++        XCTAssertEqual(frenchRegion ? "234 g" : "234 g", bolusEntryViewModel.carbEntryAmountAndEmojiString)
+     }
+     
+     func testCarbEntryAmountAndEmojiStringWithEmoji() async throws {
+         let potentialCarbEntry = NewCarbEntry(quantity: BolusEntryViewModelTests.exampleCarbQuantity, startDate: Self.exampleStartDate, foodType: nil, absorptionTime: 1)
+         await setUpViewModel(originalCarbEntry: mockOriginalCarbEntry, potentialCarbEntry: potentialCarbEntry, selectedCarbAbsorptionTimeEmoji: "😀")
+ 
+-        XCTAssertEqual("234 g 😀", bolusEntryViewModel.carbEntryAmountAndEmojiString)
++        XCTAssertEqual(frenchRegion ? "234 g 😀" : "234 g 😀", bolusEntryViewModel.carbEntryAmountAndEmojiString)
+     }
+     
+     func testCarbEntryDateAndAbsorptionTimeStringNil() throws {
+@@ -702,14 +746,14 @@ class BolusEntryViewModelTests: XCTestCase {
+     func testCarbEntryDateAndAbsorptionTimeString() async throws {
+         await setUpViewModel(originalCarbEntry: mockOriginalCarbEntry, potentialCarbEntry: mockPotentialCarbEntry)
+ 
+-        XCTAssertEqual("12:00 PM + 0m", bolusEntryViewModel.carbEntryDateAndAbsorptionTimeString)
++        XCTAssertEqual(frenchRegion ? "12:00 + 0min" : "12:00 PM + 0m", bolusEntryViewModel.carbEntryDateAndAbsorptionTimeString)
+     }
+     
+     func testCarbEntryDateAndAbsorptionTimeString2() async throws {
+         let potentialCarbEntry = NewCarbEntry(quantity: BolusEntryViewModelTests.exampleCarbQuantity, startDate: Self.exampleStartDate, foodType: nil, absorptionTime: nil)
+         await setUpViewModel(originalCarbEntry: mockOriginalCarbEntry, potentialCarbEntry: potentialCarbEntry)
+ 
+-        XCTAssertEqual("12:00 PM", bolusEntryViewModel.carbEntryDateAndAbsorptionTimeString)
++        XCTAssertEqual(frenchRegion ? "12:00" : "12:00 PM", bolusEntryViewModel.carbEntryDateAndAbsorptionTimeString)
+     }
+ 
+     func testIsManualGlucosePromptVisible() throws {
+diff --git a/LoopTests/ViewModels/SimpleBolusViewModelTests.swift b/LoopTests/ViewModels/SimpleBolusViewModelTests.swift
+index 94c1fd86616d64a6058ac585831e1cd5a62c4776..114ac975b2202bb62821779dd06a7e0f60dbd588 100644
+--- a/LoopTests/ViewModels/SimpleBolusViewModelTests.swift
++++ b/LoopTests/ViewModels/SimpleBolusViewModelTests.swift
+@@ -15,6 +15,10 @@ import LoopCore
+ @testable import Loop
+ 
+ class SimpleBolusViewModelTests: XCTestCase {
++    private func localized(_ text: String) -> String {
++        text.replacingOccurrences(of: ".", with: Locale.current.decimalSeparator ?? ".")
++    }
++
+     
+     enum MockError: Error {
+         case authentication
+@@ -122,8 +126,8 @@ class SimpleBolusViewModelTests: XCTestCase {
+         // This triggers a recommendation update
+         viewModel.enteredCarbString = "20"
+         
+-        XCTAssertEqual("2.5", viewModel.recommendedBolus)
+-        XCTAssertEqual("2.5", viewModel.enteredBolusString)
++        XCTAssertEqual(localized("2.5"), viewModel.recommendedBolus)
++        XCTAssertEqual(localized("2.5"), viewModel.enteredBolusString)
+         
+         viewModel.enteredBolusString = "0.1"
+ 
+@@ -154,8 +158,8 @@ class SimpleBolusViewModelTests: XCTestCase {
+ 
+         viewModel.enteredCarbString = "20"
+ 
+-        XCTAssertEqual("2.5", viewModel.recommendedBolus)
+-        XCTAssertEqual("2.5", viewModel.enteredBolusString)
++        XCTAssertEqual(localized("2.5"), viewModel.recommendedBolus)
++        XCTAssertEqual(localized("2.5"), viewModel.enteredBolusString)
+ 
+         viewModel.enteredCarbString = ""
+ 
+@@ -192,7 +196,7 @@ class SimpleBolusViewModelTests: XCTestCase {
+ 
+         viewModel.manualGlucoseString = "180"
+ 
+-        XCTAssertEqual("2.4", viewModel.activeInsulin)
++        XCTAssertEqual(localized("2.4"), viewModel.activeInsulin)
+ 
+         viewModel.manualGlucoseString = ""
+ 
+@@ -206,11 +210,11 @@ class SimpleBolusViewModelTests: XCTestCase {
+         viewModel.manualGlucoseString = "260"
+         XCTAssertEqual(viewModel.manualGlucoseString, "260")
+         self.displayGlucosePreference.unitDidChange(to: .millimolesPerLiter)
+-        XCTAssertEqual(viewModel.manualGlucoseString, "14.4")
++        XCTAssertEqual(viewModel.manualGlucoseString, localized("14.4"))
+         self.displayGlucosePreference.unitDidChange(to: .milligramsPerDeciliter)
+         XCTAssertEqual(viewModel.manualGlucoseString, "260")
+         self.displayGlucosePreference.unitDidChange(to: .millimolesPerLiter)
+-        XCTAssertEqual(viewModel.manualGlucoseString, "14.4")
++        XCTAssertEqual(viewModel.manualGlucoseString, localized("14.4"))
+ 
+         viewModel.manualGlucoseString = "14.0"
+         XCTAssertEqual(viewModel.manualGlucoseString, "14.0")
+@@ -337,3 +341,58 @@ extension SimpleBolusViewModelTests: SimpleBolusViewModelDelegate {
+         return HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 80)
+     }
+ }
++
++#if targetEnvironment(simulator)
++extension SimpleBolusViewModelTests {
++    func testV100StrictDecimals() {
++        for text in ["2.5","2,5","2,50","2.50"] { XCTAssertEqual(V100Decimal.parse(text), 2.5) }
++        XCTAssertEqual(V100Decimal.parse("0"), 0)
++        for text in ["", "2,,5", "2.5.0", "2,5.0", "1,000", "1.000", "1 000", "2.", ",1", "1e2", "NaN", "2a", "-1", "0.001", " 5", "5 "] {
++            XCTAssertNil(V100Decimal.parse(text), text)
++        }
++    }
++
++    func testV100InvalidInputIsNotSubmitted() {
++        let vm = SimpleBolusViewModel(delegate: self, displayMealEntry: true)
++        vm.authenticate = { _ , _ in XCTFail("Authentification inattendue") }
++        currentRecommendation = 2.5
++        vm.enteredCarbString = "20"
++        vm.manualGlucoseString = "140"
++        vm.enteredBolusString = "2,,5"
++        XCTAssertTrue(vm.actionButtonDisabled)
++        XCTAssertFalse(vm.hasBolusEntryReadyToDeliver)
++        vm.saveAndDeliver { XCTAssertFalse($0) }
++        XCTAssertNil(enactedBolus)
++        XCTAssertNil(addedCarbEntry)
++        vm.manualGlucoseString = "14.4.0"
++        XCTAssertTrue(vm.actionButtonDisabled)
++        XCTAssertEqual(vm.recommendedBolus, "–")
++        XCTAssertTrue(vm.enteredBolusString.isEmpty)
++        vm.manualGlucoseString = "140"
++        vm.enteredCarbString = "2,000"
++        XCTAssertTrue(vm.actionButtonDisabled)
++        XCTAssertEqual(vm.recommendedBolus, "–")
++        vm.enteredCarbString = ""
++        vm.manualGlucoseString = ""
++        XCTAssertNil(vm.activeInsulin)
++        XCTAssertEqual(vm.recommendedBolus, "–")
++        XCTAssertFalse(vm.hasBolusEntryReadyToDeliver)
++    }
++
++    func testV100CommaAndPointReachMock() {
++        for text in ["0,1", "0.1"] {
++            enactedBolus = nil
++            let vm = SimpleBolusViewModel(delegate: self, displayMealEntry: false)
++            vm.authenticate = { _, answer in answer(.success) }
++            vm.enteredCarbString = "20"
++            vm.enteredBolusString = text
++            XCTAssertFalse(vm.actionButtonDisabled)
++            let done = expectation(description: "Retour du délégué fictif")
++            vm.saveAndDeliver { ok in XCTAssertTrue(ok); done.fulfill() }
++            wait(for: [done], timeout: 5)
++            XCTAssertEqual(enactedBolus?.units, 0.1)
++            XCTAssertEqual(storedBolusDecision?.manualBolusRequested, 0.1)
++        }
++    }
++}
++#endif
 diff --git a/LoopUI/Views/BasalRateHUDView.swift b/LoopUI/Views/BasalRateHUDView.swift
 index d8992f0169f4675409d86584131ede826063e465..ecf1b94567e6a8410a428c5e6a05be5689fafc8f 100644
 --- a/LoopUI/Views/BasalRateHUDView.swift
@@ -19191,6 +20550,22 @@ index d8992f0169f4675409d86584131ede826063e465..ecf1b94567e6a8410a428c5e6a05be56
  
          return formatter
      }()
+diff --git a/WatchApp Extension/Controllers/HUDRowController.swift b/WatchApp Extension/Controllers/HUDRowController.swift
+index d1c8ee5cca3a2a41dbfd2b519c873b94446c56de..7d300addd921e96496d6d27f6c31424efaef6b03 100644
+--- a/WatchApp Extension/Controllers/HUDRowController.swift	
++++ b/WatchApp Extension/Controllers/HUDRowController.swift	
+@@ -50,7 +50,10 @@ extension HUDRowController {
+             return insulinFormatter
+         }()
+ 
+-        setDetail(insulinFormatter.string(from: activeInsulin))
++        // Gluciprote v100, point 6 : jamais négative à l'écran (règle d'ActiveInsulinDisplay, GlucoprotKit).
++        let units = activeInsulin.doubleValue(for: .internationalUnit())
++        let shown = units > 0 ? activeInsulin : HKQuantity(unit: .internationalUnit(), doubleValue: 0)
++        setDetail(insulinFormatter.string(from: shown))
+     }
+ 
+     func setActiveCarbohydrates(_ activeCarbohydrates: HKQuantity?) {
 diff --git a/WatchApp Extension/WatchApp Extension.entitlements b/WatchApp Extension/WatchApp Extension.entitlements
 index 5bc878703067eef5978afdc0f736b133669f8a9a..2ab14a2621a657b2ac06478a2653573cc78852d5 100644
 --- a/WatchApp Extension/WatchApp Extension.entitlements	

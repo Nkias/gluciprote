@@ -193,6 +193,16 @@ public protocol GlucoprotLoopBridge: LoopMealCorrecting, LoopMealLogging {
     func muteAlerts(choice: String)
     func unmuteAlerts()
 
+    /// Règles de la garde anti-hypo de Loop (`HypoGuard`, LoopV4Kit), en lecture seule dans Alertes › Alertes programmées :
+    /// les valeurs viennent des constantes de la garde, jamais recopiées ici. Vide quand Loop n'a pas de garde.
+    var hypoGuardRules: [HypoGuardRuleLine] { get }
+
+    /// Page « Activité en direct » de Loop (limites haute et basse de l'écran verrouillé), ouverte depuis Alertes ›
+    /// Seuils d'alerte. nil : Gluciprote seule n'a pas cette page.
+    func liveActivitySettingsView() -> AnyView?
+    func pumpReviewSection(focus: String?) -> AnyView?
+    var pendingPumpReviews: Int { get }
+
     /// Sécurité levée : sans pompe, Loop calcule quand même sa prévision, en supposant délivrée
     /// la basale de ses Réglages thérapeutiques. Désactivé par défaut.
     var predictionWithoutPump: Bool { get set }
@@ -585,6 +595,13 @@ public final class Glucoprot {
         AnyView(ScreenRoot(app: self, tab: nil, content: AnyView(SettingsView()), menuAction: nil))
     }
 
+    public func alertsView(focus: String?) -> AnyView {
+        AnyView(NavigationStack {
+            AlertsSettingsPage(loop: bridge, focus: focus, modal: true)
+        }.environment(store).environment(monitor).environment(navigation)
+            .environment(libre).environment(\.loopBridge, bridge))
+    }
+
     public func view(_ screen: Screen) -> AnyView {
         let content: AnyView
         switch screen {
@@ -606,6 +623,8 @@ public final class Glucoprot {
     public func menuView(onSelect: @escaping (MenuScreen) -> Void, onClose: @escaping () -> Void) -> AnyView {
         AnyView(SideMenu(sections: AppNavigation.menuSections(inLoop: true, showsLoop: showsLoop), onSelect: onSelect, onClose: onClose,
                          alerts: bridge)
+            .environment(store).environment(monitor).environment(navigation).environment(libre)
+            .environment(\.loopBridge, bridge)
             .fontDesign(.rounded)
             .tint(Theme.accent))
     }
@@ -761,7 +780,7 @@ private struct ScreenRoot: View {
             .fontDesign(.rounded)
             .tint(Theme.accent)
             .overlay(alignment: .top) {
-                if tab != nil {
+                if let tab, tab != .meal {
                     AlertBanner()
                         .environment(app.monitor)
                         .animation(.spring, value: app.monitor.active)
@@ -956,6 +975,11 @@ public extension GlucoprotLoopBridge {
     var alertsMuteChoices: [(id: String, label: String)] { [] }
     func muteAlerts(choice: String) {}
     func unmuteAlerts() {}
+
+    var hypoGuardRules: [HypoGuardRuleLine] { [] }
+    func liveActivitySettingsView() -> AnyView? { nil }
+    func pumpReviewSection(focus: String?) -> AnyView? { nil }
+    var pendingPumpReviews: Int { 0 }
 }
 
 /// Point 65 : où en est une dose de repas mise en attente par Loop. `ready` : dose recalculée à confirmer après 20 s ;

@@ -45,6 +45,8 @@ struct MealView: View {
     /// Messages d'alerte pas encore fermés, en haut de l'écran.
     @State private var inboxMessages: [InboxMessage] = []
     @State private var showingPicker = false
+    @State private var shortcutPhoto = false
+    @State private var pendingReviews = 0
     /// Photo de l'assiette : appareil photo, puis analyse par l'IA.
     @State private var takingPlatePhoto = false
     @State private var platePhoto: PlatePhoto?
@@ -73,7 +75,8 @@ struct MealView: View {
     @State private var resugar = false
     @Environment(\.loopBridge) private var loop
     /// Insuline encore active (selon Loop, ou estimée d'après les repas), retirée du bolus calculé.
-    @State private var insulinOnBoard: Double?
+    @State private var activeReading: ActiveInsulinReading?
+    private var insulinOnBoard: Double? { activeReading?.value }
     /// Bolus réellement fait sur la pompe (sans pompe connectée). Vide : le bolus proposé.
     @State private var doneBolus: Double?
     /// Avec une pompe configurée : bolus envoyé par Loop, ou injecté au stylo (pompe en panne).
@@ -185,6 +188,7 @@ struct MealView: View {
             .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
                 refreshMoment()
                 refreshInsulinOnBoard()
+                pendingReviews = loop?.pendingPumpReviews ?? 0
                 // Une mesure du capteur trop ancienne n'est plus proposée.
                 if glucoseFromSensor && freshSensorReading == nil {
                     glucose = nil
@@ -257,10 +261,7 @@ struct MealView: View {
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                     }
                 }
-                // Alerte de prévision encore dans le bandeau du haut : pas une seconde fois ici.
-                // Types explicites : sans eux, Xcode 26.6 dépasse son délai d'analyse.
-                let banner: Set<String> = Set(monitor.displayed(at: .now).map { (alert) -> String in "forecast." + alert.kind.rawValue })
-                AlertInboxBanner(messages: inboxMessages.filter { $0.group.map { !banner.contains($0) } ?? true })
+                AlertReviewLink(messages: inboxMessages, loop: loop, pending: pendingReviews)
                 UnmatchedInsulinBanner()
                 AlcoholBanner()
                 PenBasalBanner()
@@ -343,6 +344,13 @@ struct MealView: View {
                 }
                 // Dès qu'une glycémie est connue : bolus repas, correction seule ou démarche d'hypo.
                 if store.settings.tracksGlucose && (!items.isEmpty || glucose != nil) {
+                    #if targetEnvironment(simulator)
+                    if usesPump && !items.isEmpty {
+                        Section {
+                            MealHistoryContext(meals: store.meals, reference: .now, draftGrams: totalCarbs)
+                        }
+                    }
+                    #endif
                     bolusSection
                 }
                 // Toujours visible, même vide, pour qu'on sache où enregistrer.
@@ -352,6 +360,10 @@ struct MealView: View {
             }
             .themedList()
             .alertInboxUpdates($inboxMessages)
+            .onAppear { pendingReviews = loop?.pendingPumpReviews ?? 0 }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { pendingReviews = loop?.pendingPumpReviews ?? 0 }
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 // Glycémie épinglée : toujours visible, même en faisant défiler la page.
                 if store.settings.tracksGlucose {
@@ -406,8 +418,8 @@ struct MealView: View {
             } message: {
                 Text("Les aliments déjà saisis sont remplacés par ceux du repas préparé.")
             }
-            .sheet(isPresented: $showingPicker) {
-                FoodPicker { food, quantity, mode in
+            .sheet(isPresented: $showingPicker, onDismiss: { shortcutPhoto = false }) {
+                FoodPicker(startWithPhoto: shortcutPhoto) { food, quantity, mode in
                     items.append(DraftItem(food: food, quantity: quantity, mode: mode))
                 }
             }
@@ -552,8 +564,8 @@ struct MealView: View {
                     .tint(.primary)
                 }
             }
-            LabeledContent("Insuline active") {
-                Text(insulinOnBoard.map { "\($0.fr(2)) U" } ?? "—")
+            LabeledContent(activeReading?.usesEstimate == true ? "Insuline active estimée" : "Insuline active") {
+                Text(insulinOnBoard.map { "\(ActiveInsulinDisplay.shown($0).fr(2)) U" } ?? "—")
                     .font(.body.weight(.semibold))
                     .monospacedDigit()
             }
@@ -608,16 +620,13 @@ struct MealView: View {
                 }
                 .buttonStyle(SoftButtonStyle())
                 Button {
-                    if PlatePhotoButtonState.current(settings: store.settings) == .needsAI {
-                        plateNeedsAI = true
-                    } else {
-                        choosingPlateSource = true
-                    }
+                    shortcutPhoto = true
+                    showingPicker = true
                 } label: {
                     Label("Photo assiette", systemImage: "camera.fill")
                 }
                 .buttonStyle(SoftButtonStyle(filled: true))
-                .disabled(PlatePhotoButtonState.current(settings: store.settings) == .disabled)
+                .disabled(!FoodPhotoView.available(store.settings))
             }
             .padding(.vertical, 4)
         } header: {
@@ -1117,14 +1126,27 @@ struct MealView: View {
             }
             }
             .heroRows(hero)
+            #if !targetEnvironment(simulator)
+            if usesPump && !items.isEmpty {
+                MealHistoryContext(meals: store.meals, reference: .now)
+            }
+            #endif
+            if usesPump && activeReading?.usesEstimate == true {
+                Label("Le calcul utilise une estimation locale de l’insuline active à partir des repas enregistrés.", systemImage: "info.circle")
+                    .foregroundStyle(.secondary)
+            }
+            if usesPump && insulinOnBoard == nil {
+                Label("Insuline active indisponible. Le calcul affiché utilise zéro par défaut. Cela ne confirme pas une absence d’insuline active.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+            }
             if usesPump, let sent = loop?.recentAutomaticMealUnits, sent > 0 {
-                Label("Loop a déjà envoyé \(sent.fr(2)) U pour ce repas (repas automatique), comptés dans l'insuline active. Au-dessus du calcul, Loop demandera une confirmation.",
+                Label(MealEpisodeNotice.text(sent: sent, active: loop?.enteredMealActiveEpisode == true),
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.red)
                 if !items.isEmpty, !result.isWithheld {
-                    // Détail du complément (04/12/2026) : sans lui, il ressemblait à la dose du repas entier.
-                    Text("Complément : \(result.breakdown).")
+                    Text("Détail du calcul : \(result.breakdown).")
                         .font(.footnote.monospacedDigit())
                 }
                 if items.isEmpty {
@@ -1399,10 +1421,10 @@ struct MealView: View {
 
     private func refreshInsulinOnBoard() {
         guard let loop else {
-            insulinOnBoard = ActiveInsulin.estimate(store: store)
+            activeReading = ActiveInsulinReading(value: ActiveInsulin.estimate(store: store), fromLoop: nil)
             return
         }
-        Task { insulinOnBoard = await ActiveInsulin.current(store: store, loop: loop) }
+        Task { activeReading = await ActiveInsulin.currentReading(store: store, loop: loop) }
     }
 
     private func saveTemplate() {
@@ -1701,12 +1723,25 @@ struct FoodPicker: View {
     @State private var search = ""
     @State private var creating = false
     @State private var scanning = false
+    var startWithPhoto = false
+    @State private var didStartPhoto = false
     @State private var photographing = false
     @State private var searchingWeb = false
     /// Produit tout juste scanné : on enchaîne directement sur sa quantité.
     @State private var scanned: Food?
     @State private var path = NavigationPath()
     let onPick: (Food, Double, QuantityMode) -> Void
+
+    static func opensPhoto(available: Bool, shortcut: Bool, alreadyOpened: Bool) -> Bool {
+        available && (!shortcut || !alreadyOpened)
+    }
+
+    private func openPhoto(shortcut: Bool) {
+        guard Self.opensPhoto(available: FoodPhotoView.available(store.settings),
+                              shortcut: shortcut, alreadyOpened: didStartPhoto) else { return }
+        didStartPhoto = true
+        photographing = true
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -1719,7 +1754,7 @@ struct FoodPicker: View {
                             Label("Scanner un produit", systemImage: "barcode.viewfinder")
                         }
                         Button {
-                            photographing = true
+                            openPhoto(shortcut: false)
                         } label: {
                             Label("Photographier un aliment ou un plat", systemImage: "camera.fill")
                         }
@@ -1828,6 +1863,9 @@ struct FoodPicker: View {
                 }
             }) {
                 ProductScanView { scanned = $0 }
+            }
+            .onAppear {
+                if startWithPhoto { openPhoto(shortcut: true) }
             }
             .sheet(isPresented: $photographing, onDismiss: {
                 if let scanned {

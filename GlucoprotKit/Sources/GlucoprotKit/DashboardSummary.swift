@@ -44,6 +44,14 @@ struct DashboardSummary: Equatable {
             mealCount: periodMeals.count)
     }
 
+    /// Temps dans la cible (en %) de la journée de `now`, de minuit à `now` : même calcul que le Bilan · Jour
+    /// (zone « dans la cible » de `MedicalExport.zones`). nil sans mesure du capteur.
+    static func dayTimeInRange(now: Date, calendar: Calendar, glucose: [GlucoseReading]) -> Double? {
+        let interval = DashboardPeriod.day.interval(now: now, calendar: calendar)
+        let values = glucose.filter { $0.source.isSensor && interval.contains($0.date) }.map(\.mgdl)
+        return values.isEmpty ? nil : MedicalExport.zones(values)[2]
+    }
+
     private static func gmi(mean: Double?, dataDays: Int) -> Double? {
         guard let mean, dataDays >= gmiMinimumDays else { return nil }
         return 3.31 + 0.02392 * mean

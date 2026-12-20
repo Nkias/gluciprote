@@ -580,7 +580,7 @@ private struct RangeSection: View {
         } header: {
             Text("Plage cible des graphiques")
         } footer: {
-            Text("Zone verte des graphiques de glycémie de l'onglet Suivi (par défaut 70 à 180 mg/dL). Le temps passé dans la plage est calculé avec ces valeurs.")
+            Text("Zone verte des graphiques de glycémie de l'onglet Suivi (par défaut 70 à 180 mg/dL). Le temps passé dans la plage est calculé avec ces valeurs. Le haut de la plage déclenche aussi l'alerte « Trop haut après le repas » : ces mêmes deux valeurs se règlent aussi dans Alertes › Seuils d'alerte.")
         }
     }
 }
@@ -1488,7 +1488,8 @@ struct MealHoursSection: View {
     }
 }
 
-/// Bouton « Alertes » (04/12/2026) : le même que dans les réglages de Loop, en tête de la section RÉGLAGES du menu ☰.
+/// Interrupteur « Alertes » (04/12/2026) : le même que dans les réglages de Loop. Depuis la v100 (point 10), il n'est
+/// plus dans le menu ☰ : il se trouve seulement dans la page Alertes (`AlertsSettingsPage`).
 struct AlertsMuteSettingsSection: View {
     let loop: GlucoprotLoopBridge
     @State private var status: String?

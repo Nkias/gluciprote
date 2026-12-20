@@ -104,7 +104,7 @@ public struct LoopSummary: Equatable, Sendable {
                 Row(label: "Dernière boucle", value: loopAge.map(ago) ?? unknown, isWarning: (loopAge ?? 0) > staleDelay),
             ]),
             Block(title: "INSULINE", rows: [
-                Row(label: "Insuline active", value: units(input.insulinOnBoard), isWarning: false),
+                Row(label: "Insuline active", value: units(input.insulinOnBoard.map { $0 > 0 || $0.isNaN ? $0 : 0 }), isWarning: false),
                 Row(label: basalLabel, value: basal, isWarning: false),
                 Row(label: "Dernier bolus", value: strip("Dernier bolus ", from: input.insulinStatus.lastBolus), isWarning: false),
                 Row(label: "Aujourd'hui", value: today, isWarning: false),

@@ -237,6 +237,11 @@ struct GlucoseForecast {
     /// À 30 min, une hausse due au repas était prolongée en plus des glucides : comptée deux fois.
     static let momentumMinutes = 15.0
     static let hyperMgdl = 250.0
+    /// Variations anormales (mg/dL par minute), lues par `alerts` et par la liste Alertes › Alertes programmées.
+    /// Baisse : au moins `fastFallTrend` si les repas et l'insuline n'en expliquent que `fastFallUnexplained` de moins,
+    /// ou `fastFallAbsolute` quoi qu'il en soit. Hausse : mêmes règles avec les seuils « Rise ».
+    static let fastFallTrend = 1.0, fastFallUnexplained = 1.5, fastFallAbsolute = 3.0
+    static let fastRiseTrend = 1.0, fastRiseUnexplained = 2.0, fastRiseAbsolute = 4.0
 
     /// Mesures du capteur jusqu'à `now`, triées ; nil sans mesure de moins de 20 min.
     static func sensor(_ readings: [GlucoseReading], now: Date) -> [GlucoseReading]? {
@@ -362,11 +367,11 @@ struct GlucoseForecast {
         // Variation anormale : rapide, et que les repas et l'insuline enregistrés n'expliquent pas.
         if let trend {
             let mgdl = unit.fromMgdl
-            if trend <= -1 * mgdl && unexplained <= -1.5 * mgdl || trend <= -3 * mgdl {
+            if trend <= -fastFallTrend * mgdl && unexplained <= -fastFallUnexplained * mgdl || trend <= -fastFallAbsolute * mgdl {
                 alerts.append(ForecastAlert(kind: .fastFall, title: "Baisse anormalement rapide",
                                             message: "\(perHour(trend)), plus que ce qu'expliquent tes repas et tes bolus. Contrôle ta glycémie.",
                                             steps: ForecastAlert.riskOfLowSteps))
-            } else if trend >= 1 * mgdl && unexplained >= 2 * mgdl || trend >= 4 * mgdl {
+            } else if trend >= fastRiseTrend * mgdl && unexplained >= fastRiseUnexplained * mgdl || trend >= fastRiseAbsolute * mgdl {
                 alerts.append(ForecastAlert(kind: .fastRise, title: "Hausse anormalement rapide",
                                             message: "+\(perHour(trend)), plus que ce qu'expliquent tes repas et tes bolus.",
                                             steps: ForecastAlert.highSteps))

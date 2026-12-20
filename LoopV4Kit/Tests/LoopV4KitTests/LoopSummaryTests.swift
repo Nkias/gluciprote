@@ -27,6 +27,14 @@ final class LoopSummaryTests: XCTestCase {
         XCTAssertEqual(summary.blocks[3].rows.map(\.label), ["Capteur", "Réservoir", "Fin du patch"])
     }
 
+    /// Point 6 de la v100 : l'insuline active n'est jamais montrée négative.
+    func testNegativeInsulinOnBoardShowsZero() {
+        let summary = LoopSummary.make(input { $0.insulinOnBoard = -0.88 }, timeZone: paris)
+        XCTAssertEqual(row(summary, "INSULINE", "Insuline active")?.value, "0 U")
+        let tiny = LoopSummary.make(input { $0.insulinOnBoard = -0.004 }, timeZone: paris)
+        XCTAssertEqual(row(tiny, "INSULINE", "Insuline active")?.value, "0 U")
+    }
+
     func testUnknownValuesShowDash() {
         let summary = LoopSummary.make(input(), timeZone: paris)
         for label in ["Dernière boucle", "Insuline active", "Basale", "Aujourd'hui", "Glucides actifs", "Dernier repas",
