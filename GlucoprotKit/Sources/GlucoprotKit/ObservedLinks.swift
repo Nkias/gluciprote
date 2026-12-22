@@ -99,7 +99,7 @@ enum ObservedLinks {
     static func facts(inputs: ReviewInputs, interval: DateInterval, calendar: Calendar = .current) -> [Date: DayFacts] {
         let days = dayStarts(interval, calendar: calendar)
         let reading = inputs.settings.readEnabled
-        let sensor = inputs.readings.filter(\.source.isSensor)
+        let sensor = inputs.settings.trustedReadings(inputs.readings).filter(\.source.isSensor)
         let vitalsByDay = Dictionary(inputs.vitals.days.map { (calendar.startOfDay(for: $0.day), $0) },
                                      uniquingKeysWith: { _, last in last })
         var mealsByDay: [Date: [Meal]] = [:]

@@ -15,9 +15,11 @@ public enum AutoSendRecheck {
     ///   - isCorrection: faux pour une partie de repas automatique (ses règles de nuit sont les siennes).
     ///   - pumpPiloted: Loop pilote une vraie pompe (Gluciprote aux commandes), pas le PDM ni un simulateur.
     ///   - glucoseAge: âge de la dernière glycémie ; nil : inconnu.
+    ///   - plannedUserDose: envoi d'un bolus duo ou carré, décidé avec Face ID : il part dans tous les modes (V103).
     public static func refusal(mode: LoopMode, isCorrection: Bool, pumpPiloted: Bool, glucoseAge: TimeInterval?,
-                               now: Date, timeZone: TimeZone, userDecision: Bool = false) -> ClosedCorrectionPolicy.Withheld? {
-        if isCorrection ? mode != .closed : mode == .open { return .modeChanged }
+                               now: Date, timeZone: TimeZone, userDecision: Bool = false,
+                               plannedUserDose: Bool = false) -> ClosedCorrectionPolicy.Withheld? {
+        if !plannedUserDose, isCorrection ? mode != .closed : mode == .open { return .modeChanged }
         if !pumpPiloted { return .notPiloted }
         guard isCorrection else { return nil }
         // Point 60 : la nuit ne bloque que ce qui part seul.
@@ -77,9 +79,10 @@ public extension AutoSendRecheck {
     /// entre les deux : réservation encore détenue, puis `refusal`. nil : l'envoi peut partir.
     static func lastMoment(reservation: AutoSendReservation, token: UUID, mode: LoopMode, isCorrection: Bool,
                            pumpPiloted: Bool, glucoseAge: TimeInterval?, now: Date, timeZone: TimeZone, userDecision: Bool = false,
+                           plannedUserDose: Bool = false,
                            uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ClosedCorrectionPolicy.Withheld? {
         guard reservation.holds(token, uptime: uptime) else { return .reservationExpired }
         return refusal(mode: mode, isCorrection: isCorrection, pumpPiloted: pumpPiloted, glucoseAge: glucoseAge,
-                       now: now, timeZone: timeZone, userDecision: userDecision)
+                       now: now, timeZone: timeZone, userDecision: userDecision, plannedUserDose: plannedUserDose)
     }
 }

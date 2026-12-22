@@ -264,10 +264,14 @@ struct PlateAnalysisView: View {
     /// Appelé à chaque analyse réussie, avec les aliments à mettre dans le repas.
     let onApply: (PlateApplication) -> Void
 
-    init(image: UIImage, model: PlateModel, firstKind: PlateViewKind = .otherDish, onApply: @escaping (PlateApplication) -> Void) {
+    /// Dernier plat déjà dans le repas : tant que le choix « même plat ou autre plat » n'est pas fait, rien n'est analysé.
+    @State private var askingAbout: PlateMealBuffer.Dish?
+
+    init(image: UIImage, model: PlateModel, lastDish: PlateMealBuffer.Dish? = nil, onApply: @escaping (PlateApplication) -> Void) {
+        _askingAbout = State(initialValue: lastDish)
         _images = State(initialValue: [image])
         _model = State(initialValue: model)
-        _analysisKind = State(initialValue: firstKind)
+        _analysisKind = State(initialValue: .otherDish)
         self.onApply = onApply
     }
 
@@ -275,6 +279,9 @@ struct PlateAnalysisView: View {
         NavigationStack {
             Form {
                 photosSection
+                if let askingAbout {
+                    PlateFirstChoiceSection(lastDish: askingAbout, onChoose: chooseFirst)
+                }
                 if analyzing {
                     Section {
                         HStack {
@@ -314,7 +321,7 @@ struct PlateAnalysisView: View {
                 }
                 .ignoresSafeArea()
             }
-            .task { await analyze() }
+            .task { if askingAbout == nil { await analyze() } }
         }
     }
 
@@ -387,6 +394,15 @@ struct PlateAnalysisView: View {
         } footer: {
             Text("\(model.name(for: store.settings.aiProvider)) : \(model.detail).")
         }
+    }
+
+    /// Même plat : ses photos déjà prises repartent avec la nouvelle, dans une seule analyse qui le remplace.
+    private func chooseFirst(_ kind: PlateViewKind) {
+        guard let dish = askingAbout else { return }
+        askingAbout = nil
+        analysisKind = kind
+        if kind == .sameDish { images = dish.photos.suffix(5).compactMap(UIImage.init(data:)) + images }
+        Task { await analyze() }
     }
 
     /// Photo suivante : même plat (toutes ses vues repartent dans une seule demande) ou autre plat (liste à part).

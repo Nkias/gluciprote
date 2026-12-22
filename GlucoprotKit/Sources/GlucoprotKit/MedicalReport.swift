@@ -162,6 +162,8 @@ struct ReportInputs {
     var loop: CareReportLoopData?
     /// Prévisions de Loop notées sur la période (`LoopForecastLog`), pour les pages de courbes. Lues sur l'iPhone seulement.
     var loopForecasts: [ForecastComparison.Sample] = []
+    /// Mesures retenues pour les chiffres : sans les périodes où le capteur est jugé suspect.
+    var trustedReadings: [GlucoseReading] { review.settings.trustedReadings(review.readings) }
 
     @MainActor
     static func current(store: Store) -> ReportInputs {
@@ -222,7 +224,7 @@ enum MedicalReport {
                          calendar: Calendar = .current) -> [(section: ReportSection, included: Bool, detail: String)] {
         let settings = inputs.review.settings
         let interval = period.interval(now: now, calendar: calendar)
-        let sensor = inputs.review.readings.filter { $0.source.isSensor && interval.contains($0.date) }.count
+        let sensor = inputs.trustedReadings.filter { $0.source.isSensor && interval.contains($0.date) }.count
         let nights = myAirNights(inputs, in: interval).count
         let hasSleep = sleepData(inputs, in: interval, calendar: calendar)
         return ReportSection.allCases.map { section in
@@ -357,7 +359,8 @@ enum MedicalReport {
 
     private static func dataBlocks(_ inputs: ReportInputs, period: ReportPeriod, interval: DateInterval, previous: DateInterval,
                                    name: String, now: Date, calendar: Calendar) -> [String] {
-        let review = inputs.review
+        var review = inputs.review
+        review.readings = inputs.trustedReadings
         let settings = review.settings
         // Réglages ramenés en mg/dL : seuils, plages et sensibilité dans la même unité que les mesures.
         var mgdlSettings = settings
@@ -436,7 +439,8 @@ enum MedicalReport {
         let loopLines = MedicalExport.loopMarkdown(inputs, period: period, now: now, calendar: calendar)
         if !loopLines.isEmpty { out += loopLines }
         block("Fiabilité des prévisions", forecastRows(inputs.forecastJournal, in: interval))
-        block("Qualité des données", quality(current, meals: meals, interval: interval, calendar: calendar, glucose: glucose))
+        block("Qualité des données", quality(current, meals: meals, interval: interval, calendar: calendar, glucose: glucose,
+                                             suspect: SensorDoubt.excludedDuration(in: interval, intervals: settings.suspectIntervals)))
         while out.last == "" { out.removeLast() }
         return out
     }
@@ -927,12 +931,15 @@ enum MedicalReport {
     }
 
     private static func quality(_ current: [GlucoseReading], meals: [Meal], interval: DateInterval, calendar: Calendar,
-                                glucose: Bool) -> [String] {
+                                glucose: Bool, suspect: TimeInterval) -> [String] {
         let dayCount = max(1, Int((interval.duration / 86_400).rounded(.up)))
         var lines = ["- jours_de_la_periode : \(dayCount)"]
         if glucose {
             let coverage = min(100, Double(current.count) / (Double(dayCount) * 288) * 100)
             lines.append("- couverture_du_capteur_pct : \(num(coverage, 0))")
+            if suspect > 0 {
+                lines.append("- capteur_suspect_exclu_h : \(num(suspect / 3600, 1)) (ni compté comme mesuré ni dans la cible)")
+            }
             let sources = Dictionary(grouping: current, by: \.source.rawValue).mapValues(\.count)
             lines.append("- sources_des_mesures : " + sources.keys.sorted().map { "\($0)=\(sources[$0]!)" }.joined(separator: ", "))
         }

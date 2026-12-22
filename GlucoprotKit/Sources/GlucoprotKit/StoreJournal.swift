@@ -18,12 +18,13 @@ enum AppendJournal {
         ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) ?? 0
     }
 
-    /// Ajoute une ligne par glycémie. Retourne les octets écrits, nil si l'écriture a échoué (l'appelant compacte alors).
-    static func append(_ readings: [GlucoseReading], to url: URL) -> Int? {
+    /// Ajoute une ligne par élément (glycémie, ou opération du registre Santé). Retourne les octets écrits, nil si
+    /// l'écriture a échoué (l'appelant compacte alors).
+    static func append<Line: Encodable>(_ lines: [Line], to url: URL) -> Int? {
         let encoder = JSONEncoder()
         var payload = Data()
-        for reading in readings {
-            guard let line = try? encoder.encode(reading) else { return nil }
+        for item in lines {
+            guard let line = try? encoder.encode(item) else { return nil }
             payload.append(line)
             payload.append(0x0A)
         }
@@ -88,12 +89,15 @@ extension Store {
         let data = try JSONEncoder().encode(snapshot)
         try data.write(to: url, options: .atomic)
         AppendJournal.compact(AppendJournal.url(for: url), droppingFirst: journalSize)
-        UserDefaults.standard.set(Date.now, forKey: "store.lastCompaction")
+        // Une écriture par jour : seul le jour sert.
+        if (UserDefaults.standard.object(forKey: StorageKeys.lastCompaction) as? Date).map(Calendar.current.isDateInToday) != true {
+            UserDefaults.standard.set(Date.now, forKey: StorageKeys.lastCompaction)
+        }
     }
 
     private var needsCompaction: Bool {
         if AppendJournal.size(of: Self.journalURL) >= AppendJournal.compactionThreshold { return true }
-        guard let last = UserDefaults.standard.object(forKey: "store.lastCompaction") as? Date else { return true }
+        guard let last = UserDefaults.standard.object(forKey: StorageKeys.lastCompaction) as? Date else { return true }
         return !Calendar.current.isDateInToday(last)
     }
 

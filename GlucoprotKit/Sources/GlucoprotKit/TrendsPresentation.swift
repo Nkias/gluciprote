@@ -340,7 +340,7 @@ enum PresentationBuilder {
                                 _ calendar: Calendar) -> PresentationSection? {
         let settings = inputs.settings
         let unit = settings.glucoseUnit
-        let sensor = inputs.readings.filter(\.source.isSensor)
+        let sensor = settings.trustedReadings(inputs.readings).filter(\.source.isSensor)
         func values(_ i: DateInterval) -> [GlucoseReading] { sensor.filter { $0.date >= i.start && $0.date < i.end } }
         let now = values(interval)
         guard !now.isEmpty else { return nil }
@@ -376,6 +376,7 @@ enum PresentationBuilder {
         var sentences = [compare("Glycémie moyenne : \(settings.formatGlucose(a.mean))", a.mean, b?.mean,
                                  b.map { settings.formatGlucose($0.mean) })]
         sentences.append("Temps dans la cible (\(low) à \(high)) : \(pct(a.inRange)), sous la cible \(pct(a.below)), au-dessus \(pct(a.above)).")
+        if let notice = settings.suspectNotice(in: interval) { sentences.append(notice) }
         let rows = series.map { [dayText($0.day, calendar), $0.value.fr(unit.fractionDigits), "\(byDay[$0.day]?.count ?? 0)"] }
         return PresentationSection(kind: .glucose, figures: figures, sentences: sentences, series: series,
                                    seriesLabel: "Glycémie moyenne par jour (\(unit.label))",

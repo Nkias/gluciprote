@@ -20,6 +20,9 @@ struct BolusResult: Equatable {
     var isCapped = false
     /// Glycémie sous le seuil de sécurité de Loop, sans être en hypo : pas de bolus.
     var isBelowSuspendThreshold = false
+    /// Insuline active inconnue avec une pompe (V103, D4) : elle ne vaut jamais 0, aucune dose n'est proposée. Une dose tapée
+    /// à la main reste possible.
+    var isInsulinUnknown = false
 }
 
 enum BolusCalculator {
@@ -30,7 +33,8 @@ enum BolusCalculator {
     /// insuline qui couvre les glucides encore actifs, chaque repas avec son ratio (`GlucoseModel.carbsOnBoardInsulin`) ;
     /// nil : glucides actifs ÷ ratio de `date`.
     static func compute(carbs: Double, glucose: Double?, settings: Settings, at date: Date, resugar: Bool = false,
-                        insulinOnBoard: Double = 0, carbsOnBoard: Double = 0, carbsOnBoardInsulin: Double? = nil) -> BolusResult {
+                        insulinOnBoard: Double = 0, carbsOnBoard: Double = 0, carbsOnBoardInsulin: Double? = nil,
+                        insulinUnknown: Bool = false) -> BolusResult {
         let ratio = settings.carbRatio(at: date)
         let mealBolus = ratio > 0 ? carbs / ratio : 0
 
@@ -51,7 +55,7 @@ enum BolusCalculator {
         let cob = max(0, carbsOnBoard)
         let covered = carbsOnBoardInsulin.map { max(0, $0) } ?? (ratio > 0 ? cob / ratio : 0)
         let deducted = max(0, iob - covered)
-        let computed = isWithheld ? 0 : roundDown(max(0, mealBolus + correction - deducted), step: settings.bolusStep)
+        let computed = isWithheld || insulinUnknown ? 0 : roundDown(max(0, mealBolus + correction - deducted), step: settings.bolusStep)
         // Comme Loop : jamais plus que le bolus maximal.
         let maximum = settings.maxBolus.map { roundDown($0, step: settings.bolusStep) }
         let total = maximum.map { min(computed, $0) } ?? computed
@@ -67,7 +71,8 @@ enum BolusCalculator {
             isLowGlucose: isLow,
             isWithheld: isWithheld,
             isCapped: total < computed,
-            isBelowSuspendThreshold: belowSuspend && !isLow && !resugar
+            isBelowSuspendThreshold: belowSuspend && !isLow && !resugar,
+            isInsulinUnknown: insulinUnknown
         )
     }
 
@@ -90,18 +95,12 @@ enum BolusCalculator {
         return max(0, units * ratio)
     }
 
-    /// Insuline encore active d'après les bolus enregistrés dans les repas (sans Loop).
-    /// Courbe de Loop en vigueur à la date de chaque dose (réglage daté).
-    static func insulinOnBoard(meals: [Meal], deletedMeals: [UUID: DeletedMeal] = [:], at date: Date = .now, settings: Settings) -> Double {
-        GlucoseModel.insulinOnBoard(meals: meals, deletedMeals: deletedMeals, at: date, settings: settings)
-    }
-
     /// Insuline active retirée du bolus, estimée à partir des repas (repas supprimés compris), jamais 0 faute de réponse.
     /// Avec pompe, la valeur de Loop fait foi dès qu'il la connaît. Sans pompe, Loop peut ne pas encore avoir une dose
     /// (refusée, ou notée dans l'app seule et pas encore reprise) : on garde la plus grande des deux valeurs.
     static func activeInsulin(loop: Double?, pumpConfigured: Bool, meals: [Meal], deletedMeals: [UUID: DeletedMeal],
                               at date: Date = .now, settings: Settings) -> Double {
-        let estimate = insulinOnBoard(meals: meals, deletedMeals: deletedMeals, at: date, settings: settings)
+        let estimate = GlucoseModel.insulinOnBoard(meals: meals, deletedMeals: deletedMeals, at: date, settings: settings)
         guard let loop else { return estimate }
         return pumpConfigured ? loop : max(loop, estimate)
     }
@@ -128,7 +127,7 @@ extension BolusResult {
 
     /// Insuline en trop pour ce repas (repas + correction − insuline active négatif), nil sous 0,3 U ou sans bolus.
     var excessUnits: Double? {
-        guard !isWithheld else { return nil }
+        guard !isWithheld, !isInsulinUnknown else { return nil }
         let excess = deductedInsulin - mealBolus - correction
         return excess >= 0.3 ? excess : nil
     }

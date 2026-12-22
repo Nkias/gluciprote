@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 struct FoodGroup: Identifiable {
     var category: FoodCategory
@@ -23,9 +24,16 @@ struct TemplateLine: Identifiable {
 /// dans l'espace partagé avec Loop : les deux apps travaillent sur les mêmes données (`SharedStore.swift`).
 @Observable
 final class Store {
-    var foods: [Food] { didSet { save() } }
+    var foods: [Food] {
+        didSet {
+            sortedFoodsCache = nil
+            save()
+        }
+    }
+    @ObservationIgnored private var sortedFoodsCache: [Food]?
     var meals: [Meal] {
         didSet {
+            insulinRevision &+= 1
             save()
             // Repas corrigé ou supprimé : ses prévisions du journal suivent.
             if !isReloading { syncForecasts(oldMeals: oldValue) }
@@ -79,7 +87,7 @@ final class Store {
     /// Doses de Loop à compter (04/12/2026), relues à chaque boucle : pompe pilotée, tout ce qui a été délivré ; mode
     /// PDM, seulement les bolus faits à part ou déclarés (`CorrectionBoluses.countedLoopDoses`). Jamais enregistrées
     /// dans le fichier : la source reste Loop. Vide dans Gluciprote seule.
-    @ObservationIgnored var loopBoluses: [InsulinDelivery] = []
+    @ObservationIgnored var loopBoluses: [InsulinDelivery] = [] { didSet { insulinRevision &+= 1 } }
     /// Repas détectés par le détecteur CUSUM de Loop (8 derniers jours), pour sa courbe de comparaison. Vide sans Loop.
     @ObservationIgnored var detectedMeals: [DetectedMealInfo] = []
 
@@ -88,15 +96,26 @@ final class Store {
     /// partielle : un pré-bolus de 15,5 U déclaré dans Loop le 04/12 était invisible pour Gluciprote.
     /// `meals` reste ce qui a été saisi (historique, synchro, export).
     var insulinMeals: [Meal] {
+        // Lus avant le cache : les écrans restent abonnés aux repas.
+        let meals = self.meals
+        // Les liens sont comparés en octets, sans les décoder à chaque lecture.
+        let links = loopBoluses.isEmpty ? nil : UserDefaults(suiteName: Self.appGroup)?.data(forKey: StorageKeys.loopCarbLinks)
+        if let cached = insulinCache, cached.revision == insulinRevision, cached.links == links { return cached.meals }
         // Les parts automatiques sont déjà dans le journal de pompe : le total affiché n'est pas une dose supplémentaire.
         let entered = meals.map { meal in
             var copy = meal
             if copy.automaticEpisodeID != nil { copy.bolus = 0 }
             return copy
         }
-        return loopBoluses.isEmpty ? entered
+        let all = loopBoluses.isEmpty ? entered
             : CorrectionBoluses.mealsWithLoopBoluses(meals: entered, deliveries: loopBoluses, links: LoopMealLog.links.byMeal)
+        insulinCache = (insulinRevision, links, all)
+        return all
     }
+    @ObservationIgnored private var insulinRevision = 0
+    @ObservationIgnored private var insulinCache: (revision: Int, links: Data?, meals: [Meal])?
+    /// Le fichier n'a pu être ni lu ni mis de côté au lancement : rien n'est écrit par-dessus.
+    @ObservationIgnored var unreadFile = false
 
     /// Ce repas avec ses bolus faits à part dans Loop.
     func insulinMeal(_ meal: Meal) -> Meal { insulinMeals.first { $0.id == meal.id } ?? meal }
@@ -177,12 +196,6 @@ final class Store {
             // Absentes avant la 5.1 ; nuit par nuit, comme les pesées.
             sleepNights = ((try? container.decodeIfPresent([Lenient<MyAirNight>].self, forKey: .sleepNights)) ?? []).compactMap(\.value)
         }
-
-        /// Toujours décodé (l'élément est consommé), nil si illisible.
-        private struct Lenient<Value: Decodable>: Decodable {
-            let value: Value?
-            init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
-        }
     }
 
     /// Fichier propre à l'app, utilisé quand l'espace partagé n'est pas disponible (Swift Playgrounds).
@@ -210,7 +223,7 @@ final class Store {
             let deletedDrafts = DraftDeletions.ids
             drafts = snapshot.drafts.filter { !deletedDrafts.contains($0.id) }
             mealModels = snapshot.mealModels.filter { !deletedDrafts.contains($0.id) }
-            glucoseReadings = snapshot.resolvedReadings
+            glucoseReadings = snapshot.resolvedReadings.sortedByDate
             basalOverrides = snapshot.basalOverrides
             lipidResults = snapshot.lipidResults
             penBasals = snapshot.penBasals
@@ -220,11 +233,7 @@ final class Store {
         } else {
             // Fichier illisible (format d'une autre version) : on le garde de côté
             // plutôt que de l'écraser au premier enregistrement.
-            if FileManager.default.fileExists(atPath: Self.fileURL.path) {
-                let backup = Self.fileURL.deletingPathExtension().appendingPathExtension("backup.json")
-                try? FileManager.default.removeItem(at: backup)
-                try? FileManager.default.copyItem(at: Self.fileURL, to: backup)
-            }
+            unreadFile = FileManager.default.fileExists(atPath: Self.fileURL.path) && !UnreadableFile.preserve(Self.fileURL)
             foods = DefaultFoods.all
             meals = []
             settings = Settings()
@@ -253,7 +262,7 @@ final class Store {
     /// Une seule fois, en 3.15 : le poids saisi à l'installation devient la première pesée, datée du
     /// premier repas enregistré (`WeightTrend.seed`).
     private func seedWeights() {
-        let flag = "weights.seeded.3.15"
+        let flag = StorageKeys.weightsSeeded
         guard !UserDefaults.standard.bool(forKey: flag) else { return }
         UserDefaults.standard.set(true, forKey: flag)
         if let seed = WeightTrend.seed(entries: weights, weightKg: settings.weightKg, meals: meals, now: .now) {
@@ -294,7 +303,7 @@ final class Store {
     /// Une seule fois : « Riz » devient « Riz cuit »…, et les produits aux valeurs crues sont retirés.
     /// Les repas déjà enregistrés gardent leurs noms et leurs valeurs.
     private func migrateFoodsTo32() {
-        let flag = "foods.migration.3.2"
+        let flag = StorageKeys.foodsMigration32
         guard !UserDefaults.standard.bool(forKey: flag) else { return }
         let renames = Dictionary(DefaultFoods.renamedIn32.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
         foods = foods
@@ -322,6 +331,8 @@ final class Store {
     /// Ajoute une seule fois les aliments arrivés avec une version (plats maison, produits scannés),
     /// sans remettre ceux qu'on aurait supprimés ensuite.
     private func addNewDefaultFoods() {
+        // Ressource absente : aucun repère posé, les aliments arriveront avec la version suivante.
+        guard !DefaultFoods.all.isEmpty else { return }
         for (flag, names) in [("defaultFoods.added.3.1", DefaultFoods.addedIn31), ("defaultFoods.added.3.10", DefaultFoods.addedIn310),
                               ("defaultFoods.added.3.14", DefaultFoods.addedIn314), ("defaultFoods.added.3.16", DefaultFoods.addedIn316),
                               ("defaultFoods.added.3.17", DefaultFoods.addedIn317),
@@ -343,22 +354,34 @@ final class Store {
         guard !isReloading else { return }
         var snapshot = snapshot
         // L'autre app a écrit entre-temps : on réunit plutôt que d'écraser ses ajouts.
-        if let date = Self.fileDate, date > lastSync ?? .distantPast,
-           let theirs = Self.loadSnapshot() {
-            snapshot = Snapshot.merged(snapshot, theirs, deletedMeals: LoopMealLog.deletedMeals, deletedWeights: WeightDeletions.ids,
+        if unreadFile || Self.fileDate.map({ $0 > lastSync ?? .distantPast }) == true {
+            if let theirs = Self.loadSnapshot() {
+                // Fichier lu après un lancement sans lui : ses réglages l'emportent sur les valeurs par défaut en mémoire.
+                snapshot = Snapshot.merged(unreadFile ? theirs : snapshot, unreadFile ? snapshot : theirs,
+                                           deletedMeals: LoopMealLog.deletedMeals, deletedWeights: WeightDeletions.ids,
                                            deletedForecasts: ForecastDeletions.ids, deletedDrafts: DraftDeletions.ids)
-            apply(snapshot)
+                unreadFile = false
+                apply(snapshot)
+            } else if FileManager.default.fileExists(atPath: Self.fileURL.path), !UnreadableFile.preserve(Self.fileURL) {
+                report("fichier illisible, sa copie de côté a échoué")
+                return
+            } else {
+                unreadFile = false
+            }
         }
         snapshot.foods = DefaultFoods.corrected(snapshot.foods)
         do {
             try Self.writeCompacted(snapshot, journalSize: AppendJournal.size(of: Self.journalURL))
             if saveError != nil { saveError = nil }
         } catch {
-            let message = "\(error)"
-            if saveError != message { saveError = message }
-            print("[Store] enregistrement impossible (\(Self.fileURL.path)) : \(message)")
+            report("\(error)")
         }
         lastSync = Self.fileDate
+    }
+
+    private func report(_ message: String) {
+        if saveError != message { saveError = message }
+        Log.store.error("Enregistrement impossible : \(message, privacy: .public)")
     }
 
     /// Toutes les données, au même format que `glucoprot.json`, pour une sauvegarde.
@@ -386,7 +409,7 @@ final class Store {
         templates = snapshot.templates
         drafts = snapshot.drafts
         mealModels = snapshot.mealModels
-        glucoseReadings = snapshot.resolvedReadings
+        glucoseReadings = snapshot.resolvedReadings.sortedByDate
         basalOverrides = snapshot.basalOverrides
         lipidResults = snapshot.lipidResults
         penBasals = snapshot.penBasals
@@ -407,31 +430,62 @@ final class Store {
 
     /// Ajoute les mesures du capteur qui ne sont pas encore enregistrées (même heure à la minute près).
     func mergeSensorReadings(_ readings: [GlucoseReading]) {
-        let known = Set(glucoseReadings.filter { $0.source.isSensor }.map { Int($0.date.timeIntervalSince1970 / 60) })
-        let new = readings.filter { !known.contains(Int($0.date.timeIntervalSince1970 / 60)) }
+        let new = Self.unknownSensorReadings(readings, in: glucoseReadings)
         guard !new.isEmpty else { return }
         pendingReadings = new
-        glucoseReadings = (glucoseReadings + new).sorted { $0.date < $1.date }
+        glucoseReadings = Self.inserting(new, into: glucoseReadings)
+    }
+
+    /// Liste triée : seule sa fin est relue, jusqu'à la plus ancienne mesure reçue.
+    static func unknownSensorReadings(_ incoming: [GlucoseReading], in existing: [GlucoseReading]) -> [GlucoseReading] {
+        func minute(_ reading: GlucoseReading) -> Int { Int(reading.date.timeIntervalSince1970 / 60) }
+        guard let oldest = incoming.map(minute).min() else { return [] }
+        let sorted = existing.isSortedByDate
+        var known: Set<Int> = []
+        for reading in existing.reversed() {
+            if sorted && minute(reading) < oldest { break }
+            if reading.source.isSensor { known.insert(minute(reading)) }
+        }
+        return incoming.filter { !known.contains(minute($0)) }
+    }
+
+    /// Mesures plus récentes que les autres : ajoutées à la fin, sans retrier tout l'historique.
+    static func inserting(_ new: [GlucoseReading], into existing: [GlucoseReading]) -> [GlucoseReading] {
+        let added = new.sortedByDate
+        if let first = added.first, existing.last.map({ $0.date <= first.date }) ?? true, existing.isSortedByDate {
+            return existing + added
+        }
+        return (existing + new).sorted { $0.date < $1.date }
     }
 
     func addManualReading(_ value: Double, unit: GlucoseUnit, at date: Date = .now) {
-        var readings = glucoseReadings
-        readings.append(GlucoseReading(date: date, mgdl: value / unit.fromMgdl, source: .manual))
-        pendingReadings = [readings[readings.count - 1]]
-        glucoseReadings = readings.sorted { $0.date < $1.date }
+        let reading = GlucoseReading(date: date, mgdl: value / unit.fromMgdl, source: .manual)
+        pendingReadings = [reading]
+        glucoseReadings = Self.inserting([reading], into: glucoseReadings)
     }
 
     var sortedFoods: [Food] {
+        let foods = self.foods
+        if let cached = sortedFoodsCache { return cached }
+        let sorted = Self.sortedByName(foods)
+        sortedFoodsCache = sorted
+        return sorted
+    }
+
+    private static func sortedByName(_ foods: [Food]) -> [Food] {
         foods.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// Aliments correspondant à la recherche, regroupés par catégorie dans l'ordre des catégories.
     func foodsByCategory(matching search: String) -> [FoodGroup] {
-        Self.foodsByCategory(foods, matching: search)
+        Self.grouped(sortedFoods, matching: search)
     }
 
     static func foodsByCategory(_ foods: [Food], matching search: String) -> [FoodGroup] {
-        let sortedFoods = foods.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        grouped(sortedByName(foods), matching: search)
+    }
+
+    private static func grouped(_ sortedFoods: [Food], matching search: String) -> [FoodGroup] {
         let matching = search.isEmpty
             ? sortedFoods
             : sortedFoods.filter { $0.name.localizedStandardContains(search) }

@@ -149,7 +149,7 @@ final class IslandController {
         }
         let now = Date.now
         let previous = defaults.string(forKey: Self.previousEventKey).flatMap(GlucoseEvent.init(rawValue:))
-        let sensor = store.glucoseReadings.filter { $0.source.isSensor }.max { $0.date < $1.date }
+        let sensor = store.glucoseReadings.last { $0.source.isSensor }
         // Sans mesure fraîche, l'événement est gardé jusqu'à 1 h, puis oublié.
         let glucoseEvent = IslandRules.currentEvent(previous: previous, latest: sensor, now: now)
 
@@ -207,8 +207,13 @@ final class IslandController {
                 var configuration: AlertConfiguration?
                 // Coupure « Alertes » de Loop : l'îlot se met à jour sans sonner pour une glycémie haute (05/12/2026 :
                 // l'iPhone vibrait la nuit malgré la coupure). La glycémie basse sonne toujours.
-                if alert, let glucoseEvent = inputs.glucoseEvent, let sensor,
-                   !(glucoseEvent == .high && LoopAlertsMute.isMuted(now: now)) {
+                if alert, let glucoseEvent = inputs.glucoseEvent, let sensor, AlertSwitchStore.allows(glucoseEvent, mgdl: sensor.mgdl) {
+                    // Gardée dans les messages, même sans son (A1, V103).
+                    postInbox(glucoseEvent, value: sensor.value(in: settings.glucoseUnit), settings: settings)
+                }
+                if alert, let glucoseEvent = inputs.glucoseEvent, let sensor, AlertSwitchStore.allows(glucoseEvent, mgdl: sensor.mgdl),
+                   !(glucoseEvent == .high && LoopAlertsMute.isMuted(now: now)),
+                   !AlertSoundStore.islandIsSilent(glucoseEvent, mgdl: sensor.mgdl, hyperAlarms: settings.hyperAlarms, now: now) {
                     let title = glucoseEvent == .high ? "Glycémie haute" : "Glycémie basse"
                     let body = settings.formatGlucose(sensor.value(in: settings.glucoseUnit))
                     configuration = AlertConfiguration(title: LocalizedStringResource(stringLiteral: title),
@@ -224,8 +229,10 @@ final class IslandController {
                     await activity.end(nil, dismissalPolicy: .immediate)
                 }
             case .notify(let event):
-                guard let sensor else { break }
-                await notify(event, value: sensor.value(in: settings.glucoseUnit), settings: settings)
+                guard let sensor, AlertSwitchStore.allows(event, mgdl: sensor.mgdl) else { break }
+                postInbox(event, value: sensor.value(in: settings.glucoseUnit), settings: settings)
+                await notify(event, value: sensor.value(in: settings.glucoseUnit), settings: settings,
+                             silent: AlertSoundStore.islandIsSilent(event, mgdl: sensor.mgdl, hyperAlarms: settings.hyperAlarms, now: now))
                 defaults.set(now, forKey: Self.noticePrefix + event.rawValue)
             }
         }
@@ -403,13 +410,21 @@ final class IslandController {
                                relevanceScore: Self.glucoseRelevance)
     }
 
-    private func notify(_ event: GlucoseEvent, value: Double, settings: Settings) async {
+    private func postInbox(_ event: GlucoseEvent, value: Double, settings: Settings) {
+        let title = event == .high ? "Glycémie haute" : "Glycémie basse"
+        AlertInbox.post(InboxMessage(kind: event == .high ? .hyper : .hypo, title: title,
+                                     body: "\(settings.formatGlucose(value)) à \(Date.now.formatted(date: .omitted, time: .shortened)).",
+                                     urgent: event == .low, group: "island.\(event.rawValue)"),
+                        duplicateWindow: AlertInbox.duplicateWindow)
+    }
+
+    private func notify(_ event: GlucoseEvent, value: Double, settings: Settings, silent: Bool) async {
         let content = UNMutableNotificationContent()
         let number = value.fr(settings.glucoseUnit.fractionDigits)
         content.title = event == .high ? "Glycémie haute : \(number)" : "Glycémie basse : \(number)"
         content.body = "Touche pour afficher le suivi dans l'îlot."
-        content.sound = .default
-        content.interruptionLevel = .active
+        content.sound = silent ? nil : .default
+        content.interruptionLevel = silent ? .passive : .active
         let request = UNNotificationRequest(identifier: Self.notificationPrefix + event.rawValue, content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)
     }

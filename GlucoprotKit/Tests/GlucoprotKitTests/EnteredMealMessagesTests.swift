@@ -4,19 +4,63 @@ import XCTest
 final class EnteredMealMessagesTests: XCTestCase {
     func testTakeoverShowsRealDoses() {
         XCTAssertEqual(EnteredMealMessages.takeover(alreadySent: 0.7, remainder: 12.3, admitted: true),
-                       "Déjà parti 0,7 U, envoi de 12,3 U dans 20 s")
+                       "Déjà parti 0,7 U, envoi de 12,3 U dans 12 s")
+    }
+
+    /// V103 : le texte figé « dans 20 s » décompte, puis dit ce que Loop attend.
+    func testTakeoverCountsDown() {
+        func text(_ seconds: Int) -> String { EnteredMealMessages.takeover(alreadySent: 0.7, remainder: 12.3, admitted: true, seconds: seconds) }
+        XCTAssertEqual(text(3), "Déjà parti 0,7 U, envoi de 12,3 U dans 3 s")
+        XCTAssertEqual(text(0), "Déjà parti 0,7 U, envoi de 12,3 U dès que Loop a recalculé, après la fin de tout bolus en cours")
+    }
+
+    @MainActor
+    func testTakeoverBannerMovesAndStaysClosedOnceDismissed() async throws {
+        let delivery = EnteredMealDelivery()
+        delivery.showTakeover(alreadySent: 1, remainder: 2, admitted: true, surplusText: nil)
+        XCTAssertEqual(delivery.message, "Déjà parti 1 U, envoi de 2 U dans 12 s")
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(delivery.message, "Déjà parti 1 U, envoi de 2 U dans 10 s")
+        delivery.message = nil
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertNil(delivery.message)
+    }
+
+    /// Après les 12 s : la raison lue dans Loop, puis le résultat ; le bandeau se ferme si la saisie est close.
+    @MainActor
+    func testTakeoverBannerFollowsLoopAfterTheDelay() async throws {
+        let delivery = EnteredMealDelivery()
+        var state: (text: String, settled: Bool)? = ("Envoi de 2 U : attend la fin du bolus en cours, vers 12:41", false)
+        delivery.showTakeover(alreadySent: 1, remainder: 2, admitted: true, surplusText: nil, status: { state })
+        try await Task.sleep(for: .seconds(14))
+        XCTAssertEqual(delivery.message, "Déjà parti 1 U. Envoi de 2 U : attend la fin du bolus en cours, vers 12:41")
+        state = ("Reste de 2 U envoyé", true)
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(delivery.message, "Déjà parti 1 U. Reste de 2 U envoyé")
+        state = nil
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(delivery.message, "Déjà parti 1 U. Reste de 2 U envoyé", "résultat gardé")
+    }
+
+    func testDelayIsTwelveSeconds() {
+        func decide(_ elapsed: TimeInterval) -> EnteredMealPolicy.Action {
+            EnteredMealPolicy.decide(mode: .closed, activeEpisode: false, cumulativeNetUnits: 5, alreadySent: 0, elapsed: elapsed)
+        }
+        XCTAssertEqual(decide(0), .countdown(12))
+        XCTAssertEqual(decide(11.9), .countdown(1))
+        XCTAssertEqual(decide(12), .send)
     }
 
     func testTakeoverNothingSentYet() {
         XCTAssertEqual(EnteredMealMessages.takeover(alreadySent: 0, remainder: 5, admitted: true),
-                       "Rien n'est encore parti, envoi de 5 U dans 20 s")
+                       "Rien n'est encore parti, envoi de 5 U dans 12 s")
     }
 
     func testNotAdmittedNeverSaysSuccess() {
         let text = EnteredMealMessages.takeover(alreadySent: 0.7, remainder: 12.3, admitted: false)
         XCTAssertTrue(text.hasPrefix("Rien n'est parti"))
         XCTAssertFalse(text.contains("envoi de"))
-        XCTAssertFalse(text.contains("dans 20 s"))
+        XCTAssertFalse(text.contains("dans 12 s"))
     }
 
     func testUnknownRemainderDoesNotInventADose() {

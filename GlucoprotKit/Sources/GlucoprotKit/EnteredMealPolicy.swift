@@ -18,7 +18,11 @@ enum EnteredMealPolicy {
     static let heldWaitingMarker = "en attente de la fin du bolus"
     /// 14/12/2026 : attente de la prochaine boucle de Loop (données anciennes), texte de `MealDoseHoldPolicy.freshDataWaitingText`.
     static let freshDataWaitingMarker = "Dose en attente de la prochaine boucle de Loop"
-    static func isHeldWaiting(_ text: String) -> Bool { text.hasPrefix(heldWaitingMarker) || text.hasPrefix(freshDataWaitingMarker) }
+    /// V103 : prévision basse calculée sans le repas, texte de `MealDoseHoldPolicy.mealForecastWaitingText`.
+    static let mealForecastWaitingMarker = "Dose en attente de la prévision avec ce repas"
+    static func isHeldWaiting(_ text: String) -> Bool {
+        [heldWaitingMarker, freshDataWaitingMarker, mealForecastWaitingMarker].contains { text.hasPrefix($0) }
+    }
 
     enum Mode { case closed, semiClosed, open }
     enum Action: Equatable {
@@ -35,7 +39,19 @@ enum EnteredMealPolicy {
             return text.contains("repas") && text.contains("30 min") ? .secondMeal : .refused
         }
         if activeEpisode { return .incorporate(max(0, cumulativeNetUnits + alreadySent)) }
-        return elapsed >= 20 ? .send : .countdown(max(1, Int(ceil(20 - elapsed))))
+        let delay = Double(EnteredMealMessages.countdownSeconds)
+        return elapsed >= delay ? .send : .countdown(max(1, Int(ceil(delay - elapsed))))
+    }
+    /// Boucle fermée : dose du repas saisi (V103, D5), calculée hors de l'écran sur toutes les vraies saisies de l'épisode,
+    /// jamais sur les glucides estimés de l'annonce. Aucun plafond ici : Loop borne le total et rend le surplus à valider.
+    static func closedLoopAction(carbs: Double, episodeCarbs: [Double], glucose: Double?, settings: Settings, date: Date,
+                                 resugar: Bool, insulinOnBoard: Double?, activeEpisode: Bool, alreadySent: Double?) -> Action {
+        var settings = settings
+        settings.maxBolus = nil
+        let cumulative = BolusCalculator.compute(carbs: carbs + episodeCarbs.reduce(0, +), glucose: glucose, settings: settings,
+                                                 at: date, resugar: resugar, insulinOnBoard: insulinOnBoard ?? 0,
+                                                 insulinUnknown: insulinOnBoard == nil)
+        return decide(mode: .closed, activeEpisode: activeEpisode, cumulativeNetUnits: cumulative.total, alreadySent: alreadySent ?? 0)
     }
     static func deliveryText(_ units: Double?, digits: Int) -> String {
         units.map { "\($0.formatted(.number.locale(Locale(identifier: "fr_FR")).precision(.fractionLength(0...digits)))) U" } ?? "inconnu"
@@ -44,7 +60,7 @@ enum EnteredMealPolicy {
     /// R10 : âge maximal d'une demande reprise après un relancement de l'app (même borne que Loop).
     static let resumeLimit: TimeInterval = 90
     enum Resume: Equatable { case resume, expired }
-    /// Demande persistée pendant le délai de 20 s : reprise si elle a moins de 90 s, sinon rien ne part.
+    /// Demande persistée pendant le délai de 12 s : reprise si elle a moins de 90 s, sinon rien ne part.
     static func resume(mealDate: Date, now: Date) -> Resume {
         let age = now.timeIntervalSince(mealDate)
         return age >= -60 && age < resumeLimit ? .resume : .expired

@@ -46,7 +46,7 @@ enum AlertsOverview {
 
     static func hours(_ minutes: Double) -> String { "\(Int((minutes / 60).rounded())) h" }
 
-    /// Seuil d'hypoglycémie de toutes les alertes de Gluciprote : `GlucoseUnit.hypoThreshold` en mg/dL.
+    /// Seuil d'hypoglycémie du calcul de bolus et du son de l'îlot : fixe.
     static var hypoMgdl: Double { GlucoseUnit.mgdl.hypoThreshold }
 
     // MARK: - Alertes programmées
@@ -63,11 +63,11 @@ enum AlertsOverview {
         lines += [
             ScheduledAlertLine(
                 id: "hypoNow", title: "Hypoglycémie",
-                trigger: "Dernière mesure du capteur sous \(mgdl(hypoMgdl)).",
+                trigger: "Dernière mesure du capteur sous \(mgdl(AlertThresholds.hypo())).",
                 ringsInEssential: LoopAlertsMute.isEssential(.hypoNow)),
             ScheduledAlertLine(
                 id: "hypo", title: "Risque d'hypo",
-                trigger: "La prévision passe sous \(mgdl(hypoMgdl)) dans les \(horizon) qui viennent.",
+                trigger: "La prévision passe sous \(mgdl(AlertThresholds.hypo())) dans les \(horizon) qui viennent.",
                 ringsInEssential: LoopAlertsMute.isEssential(.hypo)),
             ScheduledAlertLine(
                 id: "fastFall", title: "Baisse anormalement rapide",
@@ -77,14 +77,14 @@ enum AlertsOverview {
                 ringsInEssential: LoopAlertsMute.isEssential(.fastFall)),
             ScheduledAlertLine(
                 id: "hyper", title: "Hyperglycémie ou risque d'hyper",
-                trigger: "La prévision dépasse \(mgdl(GlucoseForecast.hyperMgdl)) dans les \(horizon) qui viennent.",
+                trigger: "La prévision dépasse \(mgdl(AlertThresholds.hyper())) dans les \(horizon) qui viennent.",
                 ringsInEssential: LoopAlertsMute.isEssential(.hyper)),
             ScheduledAlertLine(
                 id: "pumpFailure", title: "Possible panne de pompe ou de cathéter",
                 trigger: "Glycémie très haute et toujours en hausse, ou correction sans effet (règle de MealWatch).",
                 ringsInEssential: LoopAlertsMute.isEssential(.pumpFailure)),
             ScheduledAlertLine(
-                id: "island.low", title: "Îlot : glycémie basse",
+                id: "island.low", title: "Préalerte de glycémie basse",
                 trigger: "Glycémie à \(mgdl(IslandRules.lowEntry)) ou moins, jusqu'au retour au-dessus de \(mgdl(IslandRules.lowExit)).",
                 ringsInEssential: true),
             ScheduledAlertLine(
@@ -118,10 +118,6 @@ enum AlertsOverview {
     /// ici, sont des lignes de saisie à part dans la page.
     static func fixedThresholds(guardRules: [HypoGuardRuleLine]) -> [AlertThresholdLine] {
         var lines: [AlertThresholdLine] = [
-            AlertThresholdLine(id: "hypo", title: "Hypoglycémie", value: mgdl(hypoMgdl), where_: "Fixe dans le code"),
-            AlertThresholdLine(id: "hyper", title: "Hyper prévue", value: mgdl(GlucoseForecast.hyperMgdl), where_: "Fixe dans le code"),
-            AlertThresholdLine(id: "island.low", title: "Îlot : glycémie basse",
-                               value: "\(mgdl(IslandRules.lowEntry)), fin à \(mgdl(IslandRules.lowExit))", where_: "Fixe dans le code"),
             AlertThresholdLine(id: "island.high", title: "Îlot : glycémie haute",
                                value: "\(mgdl(IslandRules.highEntry)), fin à \(mgdl(IslandRules.highExit))", where_: "Fixe dans le code"),
             AlertThresholdLine(id: "night", title: "Hypo la nuit : son toujours actif sous",
@@ -129,7 +125,7 @@ enum AlertsOverview {
         ]
         lines += guardRules.enumerated().map { index, rule in
             AlertThresholdLine(id: "guard.\(index)", title: "Garde anti-hypo : \(rule.title)", value: rule.detail,
-                               where_: "Choix de l'utilisateur, lecture seule")
+                               where_: "Réglable dans Garde anti-hypo et doses automatiques")
         }
         return lines
     }

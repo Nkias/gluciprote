@@ -330,10 +330,53 @@ index 0000000000000000000000000000000000000000..4a2e4b4bb9cd59e56e8c8263c45bd56c
 +    }
 +}
 diff --git a/MedtrumKit/PumpManager/BluetoothManager.swift b/MedtrumKit/PumpManager/BluetoothManager.swift
-index 41e431238db7b224de244e5af781951df42b4151..a382e24ee4d65e39113e4c030b652f3c37012156 100644
+index 41e431238db7b224de244e5af781951df42b4151..3c338e71305c5300eb55a4ffc49a9e436b9cbe47 100644
 --- a/MedtrumKit/PumpManager/BluetoothManager.swift
 +++ b/MedtrumKit/PumpManager/BluetoothManager.swift
-@@ -361,14 +361,15 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
+@@ -176,6 +176,10 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
+ 
+         logger.info("Scheduling reconnect #\(reconnectAttempts) in \(Int(seconds))s")
+ 
++        // GLUCIPROTE: V103 (N12): the timer below is frozen while iOS has the app suspended. Leave a connect pending with the
++        // system as well: it is honoured in the background and wakes the app as soon as the pump is back in range.
++        keepConnectPending(after: seconds)
++
+         reconnectTask?.cancel()
+         reconnectTask = Task { [weak self] in
+             if seconds > 0 {
+@@ -206,6 +210,31 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
+         }
+     }
+ 
++    /// Longest system-side delay: a caller that needs the link meanwhile (a bolus) waits on this same connect, whose own
++    /// deadline is 15 s.
++    static let maxPendingConnectDelay: TimeInterval = 8
++
++    /// Must be called on `managerQueue`.
++    private func keepConnectPending(after seconds: TimeInterval) {
++        guard manager.state == .poweredOn else {
++            // `centralManagerDidUpdateState` takes over when Bluetooth comes back
++            return
++        }
++
++        let known = peripheral ?? (pumpManager?.state.peripheralIdentifier)
++            .flatMap { manager.retrievePeripherals(withIdentifiers: [$0]).first }
++        guard let known, known.state == .disconnected else {
++            return
++        }
++
++        forcedDisconnect = false
++        self.peripheral = known
++
++        let delay = Int(min(seconds, Self.maxPendingConnectDelay))
++        logger.info("Leaving a connect pending with the system, delay \(delay)s")
++        manager.connect(known, options: delay > 0 ? [CBConnectPeripheralOptionStartDelayKey: NSNumber(value: delay)] : nil)
++    }
++
+     func ensureConnected(_ completion: @escaping (MedtrumConnectError?) -> Void) {
+         managerQueue.async {
+             self.ensureConnectedOnQueue(completion)
+@@ -361,14 +390,15 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
          }
      }
  

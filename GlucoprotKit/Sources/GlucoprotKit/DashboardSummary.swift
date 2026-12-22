@@ -27,7 +27,8 @@ struct DashboardSummary: Equatable {
     static func make(period: DashboardPeriod, now: Date, calendar: Calendar, glucose: [GlucoseReading],
                      deliveries: [InsulinDelivery], meals: [Meal], settings: Settings) -> DashboardSummary {
         let interval = period.interval(now: now, calendar: calendar)
-        let readings = glucose.filter { $0.source.isSensor && interval.contains($0.date) }.sorted { $0.date < $1.date }
+        let readings = settings.trustedReadings(glucose)
+            .filter { $0.source.isSensor && interval.contains($0.date) }.sorted { $0.date < $1.date }
         let periodMeals = meals.filter { interval.contains($0.date) }
         let periodDeliveries = deliveries.filter { interval.contains($0.start) }
         let values = readings.map(\.mgdl)
@@ -46,9 +47,10 @@ struct DashboardSummary: Equatable {
 
     /// Temps dans la cible (en %) de la journée de `now`, de minuit à `now` : même calcul que le Bilan · Jour
     /// (zone « dans la cible » de `MedicalExport.zones`). nil sans mesure du capteur.
-    static func dayTimeInRange(now: Date, calendar: Calendar, glucose: [GlucoseReading]) -> Double? {
+    static func dayTimeInRange(now: Date, calendar: Calendar, glucose: [GlucoseReading],
+                               excluding suspect: [DateInterval] = []) -> Double? {
         let interval = DashboardPeriod.day.interval(now: now, calendar: calendar)
-        let values = glucose.filter { $0.source.isSensor && interval.contains($0.date) }.map(\.mgdl)
+        let values = SensorDoubt.trusted(glucose, excluding: suspect).filter { $0.source.isSensor && interval.contains($0.date) }.map(\.mgdl)
         return values.isEmpty ? nil : MedicalExport.zones(values)[2]
     }
 

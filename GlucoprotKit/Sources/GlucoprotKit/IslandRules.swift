@@ -10,8 +10,9 @@ enum GlucoseEvent: String, Codable, Hashable {
 enum IslandRules {
     static let highEntry = 200.0
     static let highExit = 180.0
-    static let lowEntry = 80.0
-    static let lowExit = 90.0
+    /// Préalerte basse, réglable dans Alertes (75 à 90 mg/dL).
+    static var lowEntry: Double { LowPrealertThreshold.current() }
+    static var lowExit: Double { lowEntry + LowPrealertThreshold.hysteresis }
     /// Au-delà de ce délai, la mesure est considérée comme périmée.
     static let staleAfter: TimeInterval = 15 * 60
 

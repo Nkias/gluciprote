@@ -131,7 +131,7 @@ extension MedicalExport {
     // MARK: Tableaux ajoutés
 
     /// Tableaux du rapport complet, seulement ceux qui ont des lignes.
-    static func loopTables(_ inputs: ReportInputs, loop: CareReportLoopData, sensor: [GlucoseReading],
+    static func loopTables(_ inputs: ReportInputs, loop: CareReportLoopData,
                            interval: DateInterval, calendar: Calendar) -> [Table] {
         let name = inputs.firstName.trimmingCharacters(in: .whitespacesAndNewlines)
         let who = name.isEmpty ? "Moi" : name
@@ -155,6 +155,13 @@ extension MedicalExport {
                 [shortDay($0.day, calendar), fr($0.basalScheduled, 2), fr($0.basalDelivered, 2), fr($0.basalDelivered - $0.basalScheduled, 2)]
             },
             widths: [1.6, 1, 1, 1]))
+
+        tables.append(Table(
+            title: "Réservoir par jour",
+            note: "Seuls les jours avec un écart signalé entre Loop et le réservoir de la pompe figurent ici.",
+            header: ["Jour", "Écart du réservoir"],
+            rows: days.compactMap { day in day.reservoirLine.map { [shortDay(day.day, calendar), $0] } },
+            widths: [1.6, 6]))
 
         let cutMinutes = days.reduce(0) { $0 + $1.cutMinutes }
         tables.append(Table(
@@ -223,6 +230,13 @@ extension MedicalExport {
 
         var limits = loop.limits.map { [$0] }
         limits += loop.gaps.map { ["\($0.1) : du \(stamp($0.0.start, calendar)) au \(stamp($0.0.end, calendar))"] }
+        // Trous réels du capteur : lus avec toutes les mesures, les périodes suspectes sont dites à part.
+        let sensor = inputs.review.readings.filter { $0.source.isSensor && interval.contains($0.date) }
+        limits += inputs.review.settings.suspectIntervals.sorted { $0.start < $1.start }.compactMap { suspect in
+            suspect.intersection(with: interval).flatMap { part in
+                part.duration > 0 ? ["Capteur jugé suspect, exclu des statistiques : du \(stamp(part.start, calendar)) au \(stamp(part.end, calendar))"] : nil
+            }
+        }
         limits += sensorGaps(sensor, interval: interval).map {
             ["Période sans capteur : du \(stamp($0.start, calendar)) au \(stamp($0.end, calendar)) (\(duration(minutes: $0.duration / 60)))"]
         }
@@ -259,14 +273,13 @@ extension MedicalExport {
     static func loopMarkdown(_ inputs: ReportInputs, period: ReportPeriod, now: Date, calendar: Calendar) -> [String] {
         guard let loop = inputs.loop, inputs.review.settings.tracksGlucose else { return [] }
         let interval = period.interval(now: now, calendar: calendar)
-        let sensor = inputs.review.readings.filter { $0.source.isSensor && interval.contains($0.date) }.sorted { $0.date < $1.date }
         var out: [String] = []
         let charts = MedicalExport.charts(inputs, period: period, now: now, calendar: calendar)
         let lines = synthesis(charts, calendar: calendar)
         if !lines.isEmpty {
             out += ["### Synthèse en une minute", ""] + lines.map { "- " + $0.replacingOccurrences(of: "\n", with: " ; ") } + [""]
         }
-        for table in loopTables(inputs, loop: loop, sensor: sensor, interval: interval, calendar: calendar) {
+        for table in loopTables(inputs, loop: loop, interval: interval, calendar: calendar) {
             out += ["### \(table.title)", ""]
             if !table.note.isEmpty { out += [table.note, ""] }
             out.append("| " + table.header.joined(separator: " | ") + " |")

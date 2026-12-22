@@ -37,7 +37,8 @@ extension Settings {
 
     /// Ratio (g/U) à utiliser pour un repas pris à cette heure.
     func carbRatio(at date: Date, calendar: Calendar = .current) -> Double {
-        carbRatioSegment(at: date, calendar: calendar).grams
+        // Un seul ratio (le cas courant) : ni calendrier ni programme à construire.
+        carbRatioSegments.isEmpty ? carbRatio : carbRatioSegment(at: date, calendar: calendar).grams
     }
 
     /// « 6 g » avec un seul ratio ; « 6 g, ratio de 18 h » quand il y a des plages.

@@ -4,6 +4,7 @@ import SwiftUI
 
 struct DashboardNowSection: View {
     @Environment(Store.self) private var store
+    @Environment(\.loopBridge) private var loop
     let live: DashboardLive
 
     private static let dash = "—"
@@ -27,6 +28,9 @@ struct DashboardNowSection: View {
     var body: some View {
         Section {
             glucoseRow
+            if let card = loop?.splitBolusCard(now: live.now) {
+                card.listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+            }
             pair(insulinTile, carbsTile)
             pair(injectionTile, injectionModeTile)
             pair(basalTile, basalModeTile)
@@ -59,7 +63,9 @@ struct DashboardNowSection: View {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(last.map { $0.value(in: unit).fr(unit.fractionDigits) } ?? Self.dash)
                     .font(.system(size: 52, weight: .bold, design: .rounded))
-                Text(unit.label).font(.subheadline).foregroundStyle(subdued)
+                    .lineLimit(1)
+                    .fixedSize()
+                Text(unit.label).font(.subheadline).foregroundStyle(subdued).lineLimit(1).fixedSize()
             }
             Text(last.map { trendText(sensor) + " · " + age($0.date) } ?? Self.dash)
                 .font(.footnote).foregroundStyle(subdued)
@@ -69,7 +75,7 @@ struct DashboardNowSection: View {
     /// À droite, en miroir : le pourcentage de temps dans la cible d'aujourd'hui (même taille que la glycémie) et
     /// « Dans la cible » en dessous. Toujours celui d'aujourd'hui, même quand on regarde une période passée.
     private func dayRangeRight(subdued: Color) -> some View {
-        let percent = DashboardSummary.dayTimeInRange(now: live.now, calendar: .current, glucose: store.glucoseReadings)
+        let percent = DashboardSummary.dayTimeInRange(now: live.now, calendar: .current, glucose: store.glucoseReadings, excluding: store.settings.suspectIntervals)
         return VStack(alignment: .trailing, spacing: 0) {
             Text(percent.map { "\($0.fr(0))%" } ?? Self.dash)
                 .font(.system(size: 52, weight: .bold, design: .rounded))

@@ -31,13 +31,23 @@ enum GlucoseModel {
         return x < 0.5 ? 2 * x * x : -1 + 4 * x * (1 - x / 2)
     }
 
+    /// Âge au-delà duquel une dose n'agit plus, quelle que soit sa courbe (1 s de marge sur les arrondis) : les
+    /// repas plus anciens comptent exactement pour zéro, leur courbe n'est pas calculée.
+    private static func insulinHorizon(_ settings: Settings) -> TimeInterval {
+        settings.longestInsulinActiveDuration + 1
+    }
+
+    /// Âge au-delà duquel les glucides sont entièrement absorbés par la courbe (`carbsAbsorbed` vaut 1).
+    private static let carbHorizon = carbAbsorptionMinutes * 60 + 1
+
     /// Insuline encore active à `date` (bolus déjà faits). `deletedMeals` : repas supprimés dans Gluciprote
     /// (`LoopMealLog`) ; leur bolus a été injecté et reste actif. Un repas encore dans le journal n'est compté qu'une fois.
     static func insulinOnBoard(meals: [Meal], deletedMeals: [UUID: DeletedMeal] = [:], at date: Date, settings: Settings) -> Double {
         let inJournal = Set(meals.map(\.id))
         let doses = meals.map { (date: $0.date, units: $0.bolus) }
             + deletedMeals.filter { !inJournal.contains($0.key) }.values.map { (date: $0.mealDate, units: $0.bolus) }
-        return doses.filter { $0.date <= date }.reduce(0) { total, dose in
+        let horizon = insulinHorizon(settings)
+        return doses.filter { $0.date <= date && date.timeIntervalSince($0.date) <= horizon }.reduce(0) { total, dose in
             total + dose.units * insulinRemaining(date.timeIntervalSince(dose.date) / 60, curve: settings.insulinCurve(at: dose.date))
         }
     }
@@ -52,7 +62,7 @@ enum GlucoseModel {
     /// Insuline qui couvre encore les glucides en cours d'absorption : chaque repas avec le ratio de son heure,
     /// comme Loop (un ratio nul ne couvre rien, la déduction reste du côté de la prudence).
     static func carbsOnBoardInsulin(meals: [Meal], at date: Date, settings: Settings) -> Double {
-        meals.filter { $0.date <= date }.reduce(0) { total, meal in
+        meals.filter { $0.date <= date && date.timeIntervalSince($0.date) <= carbHorizon }.reduce(0) { total, meal in
             let ratio = settings.carbRatio(at: meal.date)
             guard ratio > 0 else { return total }
             return total + meal.carbs * (1 - carbsAbsorbed(date.timeIntervalSince(meal.date) / 60)) / ratio
@@ -62,7 +72,9 @@ enum GlucoseModel {
     /// Variation attendue entre deux instants : glucides absorbés moins insuline agissante.
     static func effect(of meals: [Meal], from start: Date, to end: Date, settings: Settings) -> Double {
         guard settings.carbRatiosArePositive, settings.sensitivity > 0, end > start else { return 0 }
+        let horizon = max(insulinHorizon(settings), carbHorizon)
         return meals.reduce(0) { total, meal in
+            guard start.timeIntervalSince(meal.date) <= horizon else { return total }
             let m0 = start.timeIntervalSince(meal.date) / 60, m1 = end.timeIntervalSince(meal.date) / 60
             let carbs = meal.carbs * (carbsAbsorbed(m1) - carbsAbsorbed(m0))
             let curve = settings.insulinCurve(at: meal.date)
@@ -75,7 +87,9 @@ enum GlucoseModel {
     /// Effet de l'insuline seule entre deux instants (négatif : fait baisser).
     static func insulinEffect(of meals: [Meal], from start: Date, to end: Date, settings: Settings) -> Double {
         guard settings.sensitivity > 0, end > start else { return 0 }
+        let horizon = insulinHorizon(settings)
         return -meals.reduce(0) { total, meal in
+            guard start.timeIntervalSince(meal.date) <= horizon else { return total }
             let m0 = start.timeIntervalSince(meal.date) / 60, m1 = end.timeIntervalSince(meal.date) / 60
             let curve = settings.insulinCurve(at: meal.date)
             return total + meal.bolus * (insulinRemaining(m0, curve: curve) - insulinRemaining(m1, curve: curve))
@@ -245,14 +259,16 @@ struct GlucoseForecast {
 
     /// Mesures du capteur jusqu'à `now`, triées ; nil sans mesure de moins de 20 min.
     static func sensor(_ readings: [GlucoseReading], now: Date) -> [GlucoseReading]? {
-        let sensor = readings.filter { $0.source.isSensor && $0.date <= now }.sorted { $0.date < $1.date }
+        // Liste déjà triée (cas du Store) : pas de seconde copie de l'historique.
+        let sensor = readings.filter { $0.source.isSensor && $0.date <= now }.sortedByDate
         guard let last = sensor.last, now.timeIntervalSince(last.date) < 20 * 60 else { return nil }
         return sensor
     }
 
     /// Nil sans mesure du capteur de moins de 20 min.
     static func make(readings: [GlucoseReading], meals: [Meal], settings: Settings, now: Date = .now,
-                     algorithm: ForecastAlgorithm? = nil, nextExpectedMeal: (start: Date, label: String)? = nil) -> GlucoseForecast? {
+                     algorithm: ForecastAlgorithm? = nil, nextExpectedMeal: (start: Date, label: String)? = nil,
+                     withAlerts: Bool = true) -> GlucoseForecast? {
         guard let sensor = sensor(readings, now: now), let last = sensor.last else { return nil }
         let unit = settings.glucoseUnit, mgdl = unit.fromMgdl
         let start = last.date, g0 = last.value(in: unit)
@@ -318,8 +334,9 @@ struct GlucoseForecast {
             unexplainedTrend: unexplained,
             points: points,
             carbsOnBoard: carbsOnBoard,
-            alerts: alerts(points: points, trend: trend, unexplained: unexplained, settings: settings,
-                           nextExpectedMeal: nextExpectedMeal),
+            // Sans alertes : courbe seule (journal des prévisions), aucun texte mis en forme.
+            alerts: withAlerts ? alerts(points: points, trend: trend, unexplained: unexplained, settings: settings,
+                                        nextExpectedMeal: nextExpectedMeal) : [],
             caveat: caveat
         )
     }
@@ -333,10 +350,12 @@ struct GlucoseForecast {
 
     /// Le prochain repas contextualise le risque dans l'heure qui le précède, sans modifier la prévision.
     static func alerts(points: [Point], trend: Double?, unexplained: Double, settings: Settings,
-                       nextExpectedMeal: (start: Date, label: String)? = nil) -> [ForecastAlert] {
+                       nextExpectedMeal: (start: Date, label: String)? = nil,
+                       hypoMgdl: Double = AlertThresholds.hypo(), hyperLimit: Double = AlertThresholds.hyper()) -> [ForecastAlert] {
         let unit = settings.glucoseUnit
-        let hypo = unit.hypoThreshold
-        let hyper = hyperMgdl * unit.fromMgdl
+        // Seuils des alertes seulement (réglables, V103) ; le calcul de dose garde `hypoThreshold`.
+        let hypo = hypoMgdl == GlucoseUnit.mgdl.hypoThreshold ? unit.hypoThreshold : hypoMgdl * unit.fromMgdl
+        let hyper = hyperLimit * unit.fromMgdl
         let perHour = { (rate: Double) in "\((rate * 60).fr(unit.fractionDigits)) \(unit.label) par heure" }
         var alerts: [ForecastAlert] = []
 

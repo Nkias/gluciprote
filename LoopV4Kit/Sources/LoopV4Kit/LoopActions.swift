@@ -178,7 +178,7 @@ public extension LoopAction {
     static func enteredMealTakenOver(date: Date, mode: LoopMode?, carbs: Double?, reason: String? = nil) -> LoopAction {
         let carbText = carbs.map { "\(LoopActions.number($0, digits: 1)) g de glucides saisis. " } ?? ""
         return LoopAction(date: date, kind: .mealDose, mode: mode, simulated: false,
-                          reason: carbText + (reason ?? "La dose du repas est calculée sur la saisie ; le reste part après le délai annulable de 20 s."),
+                          reason: carbText + (reason ?? "La dose du repas est calculée sur la saisie ; le reste part après le délai annulable de 12 s."),
                           path: .enteredMealTakenOver)
     }
 }

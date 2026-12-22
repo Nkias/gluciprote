@@ -780,6 +780,8 @@ struct Settings: Codable, Hashable {
     var watchCalendarEnabled = false
     /// Prénom, seule donnée d'identité des rapports et exports (jamais de nom ni d'e-mail).
     var firstName = ""
+    /// Périodes où le capteur est jugé suspect : exclues des statistiques et des rapports seulement (`SensorDoubt`).
+    var suspectIntervals: [DateInterval] = []
 
     /// Change d'unité de glycémie en convertissant la cible et la sensibilité.
     mutating func setGlucoseUnit(_ unit: GlucoseUnit) {
@@ -984,6 +986,7 @@ extension Settings {
         mealTimeRules = try value(.mealTimeRules, defaults.mealTimeRules)
         watchCalendarEnabled = try value(.watchCalendarEnabled, defaults.watchCalendarEnabled)
         firstName = try value(.firstName, defaults.firstName)
+        suspectIntervals = try value(.suspectIntervals, defaults.suspectIntervals)
         islandRotationAdded = try value(.islandRotationAdded, false)
         addRotationIsland()
     }

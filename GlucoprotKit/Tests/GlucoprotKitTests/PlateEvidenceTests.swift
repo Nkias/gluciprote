@@ -50,6 +50,31 @@ final class PlateMealBufferTests: XCTestCase {
         XCTAssertEqual(buffer.estimate?.items.count, 1)
     }
 
+    /// Repas repris après une fermeture de l'app : « même plat » remplace encore le bon plat, sans toucher aux ajouts à la main.
+    func test_draftKeepsDishesSoSameDishStillReplaces() throws {
+        var buffer = PlateMealBuffer()
+        let manual = UUID(), rice = UUID(), pie = UUID()
+        _ = buffer.apply(.otherDish, photos: [Data([1]), Data([2])], estimate: estimate(200), newIDs: [rice])
+        _ = buffer.apply(.otherDish, photos: [Data([3])], estimate: estimate(100), newIDs: [pie])
+        let food = Food(name: "Riz", carbs: 28, protein: 3)
+        let saved = MealDraftSnapshot(savedAt: .now, entries: (0..<3).map { _ in .init(food: food, quantity: 1, mode: .grams) },
+                                      platePhotos: buffer.photos, dishes: buffer.draft(itemIDs: [manual, rice, pie]))
+        let read = try JSONDecoder().decode(MealDraftSnapshot.self, from: JSONEncoder().encode(saved))
+        let ids = [UUID(), UUID(), UUID()]
+        var restored = PlateMealBuffer(draft: read.dishes, photos: read.platePhotos, itemIDs: ids)
+        XCTAssertEqual(restored.dishes.map(\.photos.count), [2, 1])
+        XCTAssertEqual(restored.apply(.sameDish, photos: [Data([4])], estimate: estimate(90), newIDs: [UUID()]), [ids[2]])
+    }
+
+    /// Brouillon d'avant la V103 ou incohérent : aucun plat, donc aucun aliment retiré par erreur.
+    func test_unreadableDraftDishesAreIgnored() {
+        XCTAssertTrue(PlateMealBuffer(draft: nil, photos: [Data([1])], itemIDs: [UUID()]).isEmpty)
+        let far = MealDraftSnapshot.Dish(entryIndexes: [4], photoCount: 1, estimate: estimate(1))
+        XCTAssertTrue(PlateMealBuffer(draft: [far], photos: [Data([1])], itemIDs: [UUID()]).isEmpty)
+        let photos = MealDraftSnapshot.Dish(entryIndexes: [0], photoCount: 3, estimate: estimate(1))
+        XCTAssertTrue(PlateMealBuffer(draft: [photos], photos: [Data([1])], itemIDs: [UUID()]).isEmpty)
+    }
+
     func test_otherDishAddsAndRemovesNothing() {
         var buffer = PlateMealBuffer()
         _ = buffer.apply(.otherDish, photos: [Data([1])], estimate: estimate(200), newIDs: [UUID()])
@@ -83,6 +108,15 @@ final class PlateMealBufferTests: XCTestCase {
 }
 
 final class PlatePhotoButtonStateTests: XCTestCase {
+    func test_tapNeverGreyWithoutExplanation() {
+        XCTAssertEqual(PlatePhotoButtonState.enabled.tap, .chooseSource)
+        XCTAssertEqual(PlatePhotoButtonState.needsAI.tap, .explainNeedsAI)
+        XCTAssertNil(PlatePhotoButtonState.disabled.tap)
+        // Photothèque seule : le choix de la source s'ouvre quand même.
+        XCTAssertEqual(PlatePhotoButtonState.state(cameraAvailable: false, libraryAvailable: true, claudeConnected: true).tap,
+                       .chooseSource)
+    }
+
     func test_fourCases() {
         XCTAssertEqual(PlatePhotoButtonState.state(cameraAvailable: true, libraryAvailable: true, claudeConnected: true), .enabled)
         XCTAssertEqual(PlatePhotoButtonState.state(cameraAvailable: false, libraryAvailable: true, claudeConnected: true), .enabled)

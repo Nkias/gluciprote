@@ -78,7 +78,7 @@ struct HealthLedger: Codable {
 
     private static let suiteName = AppGroup.identifier
     /// Ancien emplacement (UserDefaults de l'App Group) : relu une seule fois, puis retiré.
-    static let defaultsKey = "glucoprot.health.ledger"
+    static let defaultsKey = StorageKeys.healthLedger
 
     /// Après le premier passage, seuls les 30 derniers jours sont recalculés (et peuvent être supprimés).
     static let recentWindow: TimeInterval = 30 * 86_400
@@ -164,11 +164,13 @@ struct HealthLedger: Codable {
         return directory.appendingPathComponent("health-ledger.json")
     }
 
-    /// Lit le fichier ; à défaut, reprend une fois le registre de UserDefaults, l'écrit dans le fichier, puis retire la clé.
+    /// Lit le fichier puis rejoue son journal ; à défaut de fichier, reprend une fois le registre de UserDefaults,
+    /// l'écrit dans le fichier, puis retire la clé.
     static func load(from url: URL = fileURL, defaults: UserDefaults? = UserDefaults(suiteName: suiteName)) -> HealthLedger? {
         if FileManager.default.fileExists(atPath: url.path) {
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(HealthLedger.self, from: data)
+            // Seuls les octets sont lus sous verrou : le décodage de plusieurs Mo se fait après.
+            let (main, journal) = locked(url) { bytes(url) }
+            return decoded(main, journal)
         }
         guard let data = defaults?.data(forKey: defaultsKey),
               let ledger = try? JSONDecoder().decode(HealthLedger.self, from: data) else { return nil }
@@ -177,16 +179,118 @@ struct HealthLedger: Codable {
         return ledger
     }
 
+    /// Écrit ce registre comme nouvel état complet et vide le journal.
     @discardableResult
     func save(to url: URL = fileURL) -> Bool {
+        Self.locked(url) { write(to: url) }
+    }
+
+    // MARK: Journal d'ajouts
+
+    // Le registre pèse plusieurs Mo : une écriture ou une suppression confirmée ajoute une ligne à
+    // `health-ledger.journal.jsonl` (`AppendJournal`) au lieu de le réécrire. Le fichier principal garde son
+    // format. Le dossier est partagé entre Loop et Gluciprote : lectures et écritures passent par un verrou, et
+    // toute réécriture complète repart de ce qui est sur le disque, pas d'une copie en mémoire.
+
+    /// Ligne du journal : état d'une entrée après une opération confirmée (`entry` absente : supprimée).
+    private struct Line: Codable {
+        var id: String
+        var entry: Entry?
+        var at: Date
+    }
+
+    /// Inscrit les entrées `syncIDs` telles qu'elles sont dans ce registre (après `confirm`). Sans fichier
+    /// principal ou si l'ajout échoue, le fichier est réécrit en entier. Faux si rien n'a pu être écrit.
+    @discardableResult
+    func persist(_ syncIDs: [String], to url: URL = fileURL) -> Bool {
+        let lines = syncIDs.map { Line(id: $0, entry: entries[$0], at: lastWritten ?? .now) }
+        let appended = Self.locked(url) {
+            FileManager.default.fileExists(atPath: url.path)
+                && AppendJournal.append(lines, to: AppendJournal.url(for: url)) != nil
+        }
+        if appended { return true }
+        return Self.update(url, fallback: self) { ledger in lines.forEach { ledger.apply($0) } }
+    }
+
+    /// Compaction : relit le disque (fichier et journal), applique `change`, écrit le fichier de façon atomique
+    /// puis seulement ensuite vide le journal. `fallback` sert de base si le fichier est absent ou illisible.
+    @discardableResult
+    static func update(_ url: URL = fileURL, fallback: HealthLedger? = nil,
+                       _ change: (inout HealthLedger) -> Void = { _ in }) -> Bool {
+        // Le dossier doit exister pour que le verrou existe.
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return locked(url) {
+            var ledger: HealthLedger
+            let (main, journal) = bytes(url)
+            if let disk = decoded(main, journal) {
+                ledger = disk
+            } else if let fallback {
+                ledger = fallback
+                ledger.replay(journal)
+            } else {
+                return false
+            }
+            change(&ledger)
+            return ledger.write(to: url)
+        }
+    }
+
+    /// Une fois par jour ou quand le journal dépasse le seuil : oublie les entrées anciennes et compacte.
+    static func compactIfNeeded(_ url: URL = fileURL, now: Date = .now) {
+        let size = AppendJournal.size(of: AppendJournal.url(for: url))
+        guard size > 0 else { return }
+        let written = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        if size < AppendJournal.compactionThreshold, let written, Calendar.current.isDate(written, inSameDayAs: now) { return }
+        update(url) { $0.purge(now: now) }
+    }
+
+    /// Contenu du fichier principal et du journal. À appeler sous verrou : une compaction passée entre les deux
+    /// lectures ferait perdre les lignes du journal.
+    private static func bytes(_ url: URL) -> (main: Data?, journal: Data?) {
+        (try? Data(contentsOf: url), try? Data(contentsOf: AppendJournal.url(for: url)))
+    }
+
+    /// Fichier principal puis journal. nil si le fichier est absent ou illisible.
+    private static func decoded(_ main: Data?, _ journal: Data?) -> HealthLedger? {
+        guard let main, var ledger = try? JSONDecoder().decode(HealthLedger.self, from: main) else { return nil }
+        ledger.replay(journal)
+        return ledger
+    }
+
+    /// Tolérant : une ligne illisible (dernière ligne tronquée par un arrêt brutal) est ignorée.
+    private mutating func replay(_ journal: Data?) {
+        guard let data = journal else { return }
+        let decoder = JSONDecoder()
+        for line in data.split(separator: 0x0A) {
+            if let line = try? decoder.decode(Line.self, from: Data(line)) { apply(line) }
+        }
+    }
+
+    private mutating func apply(_ line: Line) {
+        entries[line.id] = line.entry
+        lastWritten = max(lastWritten ?? line.at, line.at)
+    }
+
+    /// Écriture atomique du fichier principal ; le journal n'est vidé qu'après sa réussite. À appeler sous verrou.
+    private func write(to url: URL) -> Bool {
         guard let data = try? JSONEncoder().encode(self) else { return false }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
-            return true
         } catch {
             return false
         }
+        let journal = AppendJournal.url(for: url)
+        AppendJournal.compact(journal, droppingFirst: AppendJournal.size(of: journal))
+        return true
+    }
+
+    /// Verrou entre processus (Loop et Gluciprote), tenu le temps d'une lecture ou d'une écriture seulement.
+    private static func locked<T>(_ url: URL, _ body: () -> T) -> T {
+        let descriptor = open(url.appendingPathExtension("lock").path, O_CREAT | O_RDWR, 0o644)
+        if descriptor >= 0 { flock(descriptor, LOCK_EX) }
+        defer { if descriptor >= 0 { close(descriptor) } }
+        return body()
     }
 
     /// Même nature, à 3 min près, et valeur proche (0,5 g, 0,05 U, 1 mg/dL, 1 kcal, 0,05 kg).

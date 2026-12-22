@@ -8,6 +8,7 @@ import Foundation
 // - à 95 ou moins en chute progressive (au moins 5 mg/dL perdus en 15 min, encore en baisse) : alarme, coupure 30 min ;
 // - à la fin d'une coupure, si la condition tient encore, on recoupe (décision de conception : l'hypo est le danger) ;
 // - glycémie de plus de 15 min : aucune décision (le capteur ne dit plus rien de sûr).
+// Ces valeurs sont celles d'origine ; l'utilisateur les règle dans Alertes (`HypoGuardSettings`, V103). Sous 55 : toujours.
 
 public enum HypoGuard {
     public static let urgentLow = 70.0
@@ -33,6 +34,8 @@ public enum HypoGuard {
         /// mg/dL par minute sur les 15 dernières minutes, nil sans mesure de référence.
         public var ratePerMinute: Double?
         public var cutMinutes: Int
+        /// Baisse progressive dont les deux dernières mesures sont égales : la basale est coupée, sans son.
+        public var isFlat = false
 
         public var title: String {
             switch trigger {
@@ -62,7 +65,9 @@ public enum HypoGuard {
     public enum CutOutcome: Sendable { case started, alreadyCut, manual, failed }
 
     /// `glucose` : mesures récentes, dans n'importe quel ordre. nil : rien à signaler, ou mesures trop anciennes.
-    public static func evaluate(glucose: [GlucosePoint], now: Date) -> Decision? {
+    public static func evaluate(glucose: [GlucosePoint], now: Date,
+                                settings: HypoGuardSettings = HypoGuardSettings()) -> Decision? {
+        let s = settings.clamped()
         let points = glucose.filter { $0.date <= now.addingTimeInterval(60) }.sorted { $0.date < $1.date }
         guard let last = points.last, now.timeIntervalSince(last.date) <= freshness else { return nil }
         // Référence : la mesure la plus proche de 15 min avant la dernière, entre 10 et 20 min.
@@ -73,15 +78,54 @@ public enum HypoGuard {
         let previous = points.dropLast().last
         let stillFalling = previous.map { last.mgdl <= $0.mgdl } ?? true
 
-        if let rate, rate <= fastRate, last.mgdl < fastDropCeiling {
-            return Decision(trigger: .fastDrop, glucose: last.mgdl, ratePerMinute: rate, cutMinutes: 60)
+        if s.fastEnabled, let rate, rate <= -s.fastRate, last.mgdl < s.fastCeiling {
+            return Decision(trigger: .fastDrop, glucose: last.mgdl, ratePerMinute: rate, cutMinutes: s.longCutMinutes)
         }
-        if last.mgdl < urgentLow {
-            return Decision(trigger: .urgentLow, glucose: last.mgdl, ratePerMinute: rate, cutMinutes: 60)
+        if last.mgdl < HypoGuardSettings.floor || (s.urgentEnabled && last.mgdl < s.urgentLow) {
+            return Decision(trigger: .urgentLow, glucose: last.mgdl, ratePerMinute: rate, cutMinutes: s.longCutMinutes)
         }
-        if let rate, let reference, reference.mgdl - last.mgdl >= slowDrop, stillFalling, last.mgdl <= slowDropCeiling {
-            return Decision(trigger: .slowDrop, glucose: last.mgdl, ratePerMinute: rate, cutMinutes: 30)
+        if s.slowEnabled, let rate, let reference, reference.mgdl - last.mgdl >= s.slowDrop, stillFalling, last.mgdl <= s.slowCeiling {
+            return Decision(trigger: .slowDrop, glucose: last.mgdl, ratePerMinute: rate, cutMinutes: s.shortCutMinutes,
+                            isFlat: previous?.mgdl == last.mgdl)
         }
         return nil
+    }
+
+    /// Dernier repas avec bolus et plus bas prévu, pour la pause d'après repas.
+    public struct MealContext: Equatable, Sendable {
+        public var lastBolusedMeal: Date?
+        /// Plus bas de la prévision de Loop, repas compris ; nil : inconnue, ou plus assez récente.
+        public var predictedMinimum: Double?
+        public init(lastBolusedMeal: Date?, predictedMinimum: Double?) {
+            self.lastBolusedMeal = lastBolusedMeal
+            self.predictedMinimum = predictedMinimum
+        }
+    }
+
+    /// Délai entre deux alarmes du même type. Une alarme restée sans son ne retarde jamais une alarme qui doit sonner.
+    public static func isTooSoon(_ trigger: Trigger, silent: Bool, last: Date?, lastSounded: Date?, now: Date) -> Bool {
+        guard let date = silent ? last : lastSounded else { return false }
+        return now.timeIntervalSince(date) < trigger.repeatInterval
+    }
+
+    /// L'alarme doit-elle rester sans son ? Sous 55 et sous le seuil d'hypo : jamais. La coupure de basale, le message et
+    /// le journal ne changent pas. Prévision inconnue : elle sonne.
+    public static func isSilent(_ decision: Decision, settings: HypoGuardSettings, meal: MealContext, now: Date,
+                                timeZone: TimeZone = .current) -> Bool {
+        let s = settings.clamped()
+        guard decision.glucose >= HypoGuardSettings.floor else { return false }
+        switch decision.trigger {
+        case .urgentLow: return false
+        case .fastDrop:
+            guard decision.glucose >= urgentLow else { return false }
+            return s.fastSound.isSilent(at: now, timeZone: timeZone)
+        case .slowDrop:
+            guard decision.glucose >= urgentLow else { return false }
+            // Glycémie qui vient de se stabiliser (décision de conception) : coupure et message, sans son.
+            if decision.isFlat || s.slowSound.isSilent(at: now, timeZone: timeZone) { return true }
+            guard s.quietAfterMeal, let date = meal.lastBolusedMeal, let low = meal.predictedMinimum, low.isFinite else { return false }
+            let age = now.timeIntervalSince(date)
+            return age >= 0 && age <= s.quietAfterMealHours * 3600 && low >= urgentLow
+        }
     }
 }

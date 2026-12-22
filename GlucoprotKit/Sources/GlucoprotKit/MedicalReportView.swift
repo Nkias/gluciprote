@@ -60,7 +60,10 @@ struct MedicalReportView: View {
             } header: {
                 Text("Période")
             } footer: {
-                Text(period.label)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(period.label)
+                    if let notice = store.settings.suspectNotice(in: period.interval(now: .now)) { Text(notice) }
+                }
             }
 
             if loop != nil {
@@ -270,7 +273,7 @@ struct MedicalReportView: View {
         // Chiffres de Loop pour le rapport complet, et pages de courbes : seulement les jours retenus sont détaillés.
         if let loop {
             let interval = period.interval(now: now)
-            let sensor = inputs.review.readings.filter { $0.source.isSensor }
+            let sensor = inputs.trustedReadings.filter { $0.source.isSensor }
             let days = DayPanels.selectedDays(interval: interval, readings: sensor, onlyEventful: only)
             inputs.loop = await loop.careReportLoopData(from: interval.start, to: interval.end, detailedDays: Set(days))
             if inputs.loop != nil {

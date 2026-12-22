@@ -8,6 +8,10 @@ final class AppNavigation {
         case meal, prepare, dashboard, day, trends, foods, advice, analysis, settings, trio
         /// Archive des repas et rendez-vous (menu ☰), jamais dans la barre.
         case mealHistory, careAgenda
+        /// Simulateur glucides et insuline (menu ☰).
+        case simulator
+        /// Doute sur le capteur (menu ☰).
+        case sensorDoubt
         /// Onglet de Loop, seulement quand Glucoprot est intégré à Loop.
         case loop
     }
@@ -87,7 +91,8 @@ final class AppNavigation {
         let agenda: [MenuScreen] = careAgenda ? [.careAgenda] : []
         let follow: [MenuScreen] = !inLoop ? agenda + [.analysis, .trio] : [.trends] + agenda + [.analysis]
         var sections = [
-            MenuSection(title: "SUIVRE", items: follow),
+            // Simulateur et doute sur le capteur : sans objet quand le suivi du diabète est coupé.
+            MenuSection(title: "SUIVRE", items: follow + (showsLoop ? [.simulator, .sensorDoubt] : [])),
             // Sans la section INSULINE, l'archive des repas reste accessible ici.
             MenuSection(title: "MANGER", items: [.prepare] + (inLoop && showsLoop ? [.foods, .advice] : [.advice, .mealHistory])),
         ]
@@ -105,6 +110,10 @@ public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
     case mealHistory
     /// Module « Rendez-vous et prises de sang ».
     case careAgenda
+    /// Simulateur glucides et insuline, sans aucun envoi.
+    case simulator
+    /// Mesures au doigt face au capteur, et périodes suspectes.
+    case sensorDoubt
     /// Écrans de Loop (journal de l'insuline, simulation), affichés par Loop lui-même.
     case insulinLog, ghost
 
@@ -121,6 +130,8 @@ public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
         case .settings: "Configuration"
         case .mealHistory: "Historique des repas"
         case .careAgenda: "RDVs"
+        case .simulator: "Simuler"
+        case .sensorDoubt: "Doute sur le capteur"
         case .insulinLog: "Log"
         case .ghost: "Fantôme"
         }
@@ -138,6 +149,8 @@ public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
         case .settings: "Réglages"
         case .mealHistory: "Archives et export"
         case .careAgenda: "Rendez-vous et prises de sang"
+        case .simulator: "Glucides et insuline, rien n'est envoyé"
+        case .sensorDoubt: "Doigt, capteur et périodes suspectes"
         case .insulinLog: "Chaque bolus et chaque basale"
         case .ghost: "Simulation, rien n'est injecté"
         }
@@ -154,6 +167,8 @@ public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
         case .settings: "gearshape"
         case .mealHistory: "clock.arrow.circlepath"
         case .careAgenda: "calendar.badge.clock"
+        case .simulator: "slider.horizontal.3"
+        case .sensorDoubt: "drop.triangle"
         case .insulinLog: "list.bullet.rectangle"
         case .ghost: "eye"
         }
@@ -171,6 +186,8 @@ public enum MenuScreen: String, Identifiable, CaseIterable, Sendable {
         case .settings: .settings
         case .mealHistory: .mealHistory
         case .careAgenda: .careAgenda
+        case .simulator: .simulator
+        case .sensorDoubt: .sensorDoubt
         case .insulinLog, .ghost: nil
         }
     }

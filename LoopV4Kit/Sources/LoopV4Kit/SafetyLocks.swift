@@ -29,7 +29,8 @@ public enum NightAutomaticDosing {
 public enum SafetyLocks {
     // Valeurs de la spec.
     static let lowGlucoseLimit = 120.0       // V1 : < 120 mg/dL
-    static let lowPredictionLimit = 90.0     // V2 : minimum prévu < 90 mg/dL sur 3 h
+    /// V2 : minimum prévu sur 3 h sous ce seuil. Réglé par l'utilisateur dans Alertes (V103), de 70 à 100, 90 à l'origine.
+    static var lowPredictionLimit: Double { HypoGuardSettingsStore().lowPredictionLimit }
     static let fallingLimit = -1.0           // V3 : plus rapide que −1 mg/dL/min
     static let highIOBLimit = 8.0            // V4 : > 8 U
     static let staleMinutes = 15.0           // V5 : > 15 min

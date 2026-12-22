@@ -63,4 +63,34 @@ final class AutoMealCardTextTests: XCTestCase {
         let back = try decoder.decode(LoopAction.self, from: JSONSerialization.data(withJSONObject: old))
         XCTAssertNil(back.path)
     }
+
+    /// V103 : la carte décompte seconde par seconde, puis dit ce que Loop attend.
+    func testWaitingCountsDown() {
+        let waiting = AutoMealEntry.Remainder.waiting(units: 5, seconds: 12)
+        XCTAssertEqual(AutoMealCardText.ticking(waiting, elapsed: 0), waiting)
+        XCTAssertEqual(AutoMealCardText.ticking(waiting, elapsed: 3.4), .waiting(units: 5, seconds: 9))
+        XCTAssertEqual(AutoMealCardText.ticking(waiting, elapsed: 12), .waiting(units: 5, seconds: nil))
+        XCTAssertEqual(AutoMealCardText.ticking(.sent(units: 5), elapsed: 3), .sent(units: 5))
+        XCTAssertEqual(AwaitedMealRemainderPolicy.countdown, 12)
+    }
+
+    /// Après les 12 s, la carte dit la vraie raison ; pendant le décompte, seulement les secondes.
+    func testWaitingSaysTheRealReason() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000), paris = TimeZone(identifier: "Europe/Paris")!   // 9 h à Paris
+        func reason(_ d: AwaitedMealRemainderPolicy.Decision, announcing: Bool = false, end: Date? = nil) -> String? {
+            AwaitedMealRemainderPolicy.waitReason(d, announcing: announcing, estimatedBolusEnd: end, now: now, timeZone: paris)
+        }
+        let end = now.addingTimeInterval(420)
+        XCTAssertEqual(reason(.waitForBolus, end: end), "attend la fin du bolus en cours, vers \(LoopActions.time(end, paris))")
+        XCTAssertEqual(reason(.waitForBolus), "attend la fin du bolus en cours")
+        XCTAssertEqual(reason(.waitForBolus, end: now.addingTimeInterval(-60)), "attend la fin du bolus en cours", "heure passée : pas affichée")
+        XCTAssertEqual(reason(.wait), "attend la prévision de Loop qui contient ce repas")
+        XCTAssertNotEqual(reason(.wait, announcing: true), reason(.wait))
+        XCTAssertNil(reason(.judge)); XCTAssertNil(reason(.countdown))
+        XCTAssertEqual(AutoMealCardText.status(.waiting(units: 5, seconds: nil), waitReason: reason(.wait)),
+                       "Envoi de 5 U : attend la prévision de Loop qui contient ce repas")
+        XCTAssertEqual(AutoMealCardText.status(.waiting(units: 5, seconds: 3), waitReason: "x"), "Envoi de 5 U dans 3 s")
+        XCTAssertFalse(AutoMealCardText.isSettled(.waiting(units: 5, seconds: nil)))
+        XCTAssertTrue(AutoMealCardText.isSettled(.refused(reason: "")))
+    }
 }

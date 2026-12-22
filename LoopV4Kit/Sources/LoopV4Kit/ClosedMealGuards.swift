@@ -8,9 +8,9 @@
 
 import Foundation
 
-/// Admission d'un repas saisi dans Gluciprote, après ses 20 s annulables.
+/// Admission d'un repas saisi dans Gluciprote, après ses 12 s annulables.
 public enum EnteredMealAdmission {
-    /// Au-delà, la demande est périmée (20 s de délai + marge) : rien ne part.
+    /// Au-delà, la demande est périmée (12 s de délai + marge) : rien ne part.
     public static let maxAge: TimeInterval = 90
     /// Pendant le compte à rebours, les envois automatiques attendent (délai de sécurité si l'app ne dit jamais la fin).
     public static let countdownHold: TimeInterval = 120

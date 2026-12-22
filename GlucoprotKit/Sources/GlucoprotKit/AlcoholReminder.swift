@@ -75,9 +75,13 @@ enum AlcoholReminder {
 
     private static let prefix = "glucoprot.alcohol."
 
+    /// Essais seulement : sans application, le centre de notifications arrête le processus de test.
+    nonisolated(unsafe) static var isSilencedForTests = false
+
     /// Appelé à chaque changement des repas : programme les notifications à venir, retire celles
     /// des repas supprimés. Même demande d'autorisation que l'alerte insuline sans repas.
     static func reschedule(meals: [Meal], now: Date = .now) {
+        guard !isSilencedForTests else { return }
         // Loop tourne sur ce téléphone : c'est lui qui programme ; l'app seule retire les siennes.
         guard NotificationRole.current == .schedules else {
             NotificationRole.cancelPendingIfBannersOnly()

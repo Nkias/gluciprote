@@ -68,6 +68,10 @@ struct ActiveInsulinReading {
     let value: Double
     let fromLoop: Double?
 
+    /// Valeur utilisable pour une dose. Avec une pompe, seule celle de Loop compte : sans elle, l'insuline active est inconnue,
+    /// l'estimation d'après les repas ne la remplace pas (V103, D1).
+    func forDose(usesPump: Bool) -> Double? { usesPump && fromLoop == nil ? nil : value }
+
     var usesEstimate: Bool {
         guard let fromLoop else { return true }
         return value != fromLoop

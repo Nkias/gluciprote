@@ -40,7 +40,7 @@ struct GoalProgress: Equatable, Identifiable {
     static func make(period: DashboardPeriod, loopActive: Bool, now: Date, calendar: Calendar, glucose: [GlucoseReading],
                      meals: [Meal], weights: [WeightEntry], settings: Settings) -> [GoalProgress] {
         let interval = period.interval(now: now, calendar: calendar)
-        let readings = glucose.filter { $0.source.isSensor && interval.contains($0.date) }
+        let readings = settings.trustedReadings(glucose).filter { $0.source.isSensor && interval.contains($0.date) }
         let readingsByDay = Dictionary(grouping: readings) { calendar.startOfDay(for: $0.date) }
         let mealsByDay = Dictionary(grouping: meals.filter { interval.contains($0.date) }) { calendar.startOfDay(for: $0.date) }
         let isDay = period == .day

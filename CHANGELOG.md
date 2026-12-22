@@ -3,6 +3,77 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Le projet suit la numérotation
 sémantique à partir de la 1.0.0.
 
+## [1.4.0] : 2026-12-22
+
+### Avertissements d'usage : à lire avant d'installer
+- **Logiciel expérimental, non certifié et sans garantie.** Ce n'est pas un dispositif médical. Il ne remplace ni un
+  avis médical, ni une boucle fermée homologuée. Voir l'avertissement complet du [README](README.md).
+- **Cette version change des règles de calcul et d'envoi d'insuline**, contrairement à la 1.3.0. Une erreur de dose peut
+  provoquer une hypoglycémie ou une hyperglycémie grave. Lire « Modifié » et « Limites connues » en entier.
+- **Ne changez rien à votre traitement sans votre équipe de soins.** Les réglages (ratios, sensibilité, basale, plafonds)
+  sont personnels : ne reprenez jamais ceux d'une autre personne.
+- **Commencez avec une pompe simulée**, puis en boucle ouverte, avant tout envoi réel.
+- **Vérifiez la pompe après chaque dose importante.** L'historique de la pompe fait foi, pas l'écran de l'app. Si une
+  dose est « à vérifier », ne la refaites pas avant d'avoir contrôlé la pompe.
+- **En cas de doute sur le capteur**, mesurez la glycémie au doigt avant de décider d'une dose.
+- **Gardez toujours de quoi agir sans l'app** : sucre rapide, lecteur de glycémie, stylo ou seringue d'insuline et
+  numéro d'urgence (15 ou 112 en France).
+- **N'installez pas de mise à jour pendant un repas ou un bolus.** Sauvegardez vos données avant.
+- **Compte Apple gratuit** : l'app cesse de s'ouvrir au bout de 7 jours. Réinstallez-la avant l'échéance.
+
+### Ajouté
+- **Repas refusé par un verrou** : les glucides sont gardés, puis trois choix sont proposés : confirmer la dose entière
+  avec Face ID, envoyer une part sûre puis le reste plus tard, ou annuler.
+- **Carte du bolus duo ou carré** sur l'écran Loop et le Dashboard : envoyé, reste, total, prochain envoi et bouton
+  « Interrompre ». La raison d'un refus est donnée avant Face ID.
+- **Raison de l'attente** : quand la dose d'un repas attend, l'écran dit pourquoi (bolus en cours ou prévision qui ne
+  contient pas encore le repas).
+- **Réglages des alertes** : un interrupteur par alerte, un son au choix (toujours, pas la nuit, muet), le seuil de
+  préalerte basse de 75 à 90 mg/dL et les seuils de la garde anti-hypo. L'alarme sous 55 mg/dL reste toujours active.
+- **Doute sur le capteur** : une période suspecte peut être marquée. Elle est alors exclue des statistiques et des
+  rapports.
+- **Simulateur de glucides et d'insuline**, à l'heure choisie.
+- **Même plat ou autre plat ?** La question est posée quand une photo est prise alors qu'un plat est déjà dans le repas.
+- **Rappel** d'un repas commencé et non enregistré.
+
+### Modifié
+- **Un repas saisi est jugé sur une prévision qui contient ses glucides**, et non sur la situation d'avant la saisie.
+- **La nuit ne bloque plus que les envois automatiques** : une dose décidée par la personne part à toute heure.
+- **Délai annulable d'un repas saisi** : 12 s au lieu de 20 s, avec un décompte visible.
+- **Bolus duo ou carré** : il part dans tous les modes de boucle, avec les contrôles de la pompe et du capteur. Tant
+  qu'il est en cours, l'écran d'un repas propose 0 U.
+- **Part sûre** : si le premier envoi ne part pas, tout le plan est annulé et annoncé.
+- **Face ID fermé sans confirmer** : le repas automatique s'arrête et c'est annoncé.
+- **Insuline active inconnue** : elle n'est plus comptée comme 0. Une glycémie au doigt est demandée après 5 min.
+- **Glycémie qui se stabilise après une baisse** : la basale est coupée avec un message, sans son.
+- **Repas saisi avant le premier calcul de Loop** depuis l'ouverture de l'app : la dose attend ce calcul.
+- **Glycémie au doigt** : rien ne réagit avant la validation de la valeur.
+
+### Corrigé
+- **Identification indisponible** : Loop la comptait comme réussie. Aucune insuline n'est plus envoyée dans ce cas.
+- **Calculs de Loop non transmis** : quand un écran avait déjà calculé la prévision, l'algorithme et les envois
+  programmés n'étaient pas prévenus. Des propositions ou des envois peuvent donc être plus fréquents qu'avant.
+- **Bolus duo ou carré qui ne partait pas sans le dire** : une alerte donne maintenant la raison du retard.
+- **« Je mange »** : la vraie saisie faite dans les 3 h remplace l'estimation au lieu de s'y ajouter.
+- « Interrompre » et « Annuler tous les bolus » étaient sans effet depuis l'écran Loop.
+- L'écran Repas pouvait faire planter l'app à l'ouverture sur un iPhone.
+- La reconnexion à la pompe reste demandée à iOS quand l'app est suspendue.
+
+### Limites connues
+- **Repas pendant un autre bolus, en boucle ouverte ou semi-fermée** : il est refusé avec une alerte, il n'attend pas. Il
+  en va de même pour deux bolus de suite depuis l'écran Loop.
+- **Dose proposée par l'app puis mise en attente** : elle est recalculée au départ avec l'insuline active et peut donc
+  être plus faible que la dose affichée. Une dose tapée à la main part telle quelle.
+- **App rouverte pendant un bolus, puis repas saisi** : après 5 min d'attente, la dose peut être abandonnée avec une
+  annonce. Vérifiez alors ce que la pompe a injecté.
+- **Bolus duo ou carré interrompu** : le repas compte tout le plan comme dose, même si une partie ne part jamais.
+- **App fermée de force dans les 2 min après le lancement d'un plan** : l'alerte de retard peut ne pas partir.
+- **Estimations par photo** : les glucides estimés par l'IA peuvent être faux. Relisez-les avant toute dose.
+- **Essais manuels non faits** : « Annuler tous les bolus », la question « même plat ou autre plat ? » et la sélection
+  d'une quantité au toucher.
+- **Tests automatiques** : trois essais de Loop échouent encore sur un iPhone, sans lien avec cette version. Les tests
+  qui contiennent des données de santé réelles ne sont pas publiés.
+
 ## [1.3.0] : 2026-12-21
 
 **Expérimental, non certifié, sans garantie** : voir l'avertissement médical du [README](README.md). Cette version

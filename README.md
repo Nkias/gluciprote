@@ -22,6 +22,8 @@ fonctionnalités et ses résultats, sur [cheu.myspheremedia.com/gluciprote](http
 > - Les estimations des repas (photo, recherche, IA) sont **approximatives** : vérifie chaque valeur.
 > - Une IA peut se tromper. Elle explique et propose, elle ne remplace jamais ton équipe soignante.
 > - Garde toujours un moyen de corriger et de mesurer sans l'app (stylo, lecteur de glycémie).
+> - Avant d'installer ou de mettre à jour, lis les avertissements d'usage et les limites connues de la version dans
+>   le [journal des changements](CHANGELOG.md). La 1.4.0 change des règles de calcul et d'envoi d'insuline.
 > - **Nous ne distribuons aucune application compilée** : pas d'App Store, pas de TestFlight public.
 >   Ce dépôt contient uniquement le code source.
 

@@ -79,7 +79,7 @@ struct SideMenu: View {
         case .advice, .foods, .prepare: Theme.good
         case .analysis: Theme.protein
         case .settings, .ghost: Theme.neutral
-        case .trends, .trio, .insulinLog, .mealHistory, .careAgenda: Theme.accent
+        case .trends, .trio, .insulinLog, .mealHistory, .careAgenda, .simulator, .sensorDoubt: Theme.accent
         }
     }
 
@@ -88,7 +88,7 @@ struct SideMenu: View {
         case .advice, .foods, .prepare: Theme.goodSoft
         case .analysis: Theme.proteinSoft
         case .settings, .ghost: Theme.neutralSoft
-        case .trends, .trio, .insulinLog, .mealHistory, .careAgenda: Theme.accentSoft
+        case .trends, .trio, .insulinLog, .mealHistory, .careAgenda, .simulator, .sensorDoubt: Theme.accentSoft
         }
     }
 
@@ -167,6 +167,8 @@ struct MenuScreenView: View {
         case .settings: SettingsView()
         case .mealHistory: MealHistoryView()
         case .careAgenda: CareAgendaView()
+        case .simulator: NavigationStack { SimulatorView().menuButton() }
+        case .sensorDoubt: NavigationStack { SensorDoubtView().menuButton() }
         // Écrans de Loop : jamais proposés dans le menu de Gluciprote seule.
         case .insulinLog, .ghost: EmptyView()
         }

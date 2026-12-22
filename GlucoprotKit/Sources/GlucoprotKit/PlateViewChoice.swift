@@ -20,6 +20,27 @@ struct PlateMealBuffer {
 
     private(set) var dishes: [Dish] = []
 
+    init() {}
+
+    /// Reprise d'un brouillon. Données incohérentes : aucun plat, jamais un aliment retiré par erreur.
+    init(draft: [MealDraftSnapshot.Dish]?, photos: [Data], itemIDs: [UUID]) {
+        guard let draft, draft.allSatisfy({ $0.photoCount >= 0 && $0.entryIndexes.allSatisfy(itemIDs.indices.contains) }),
+              draft.reduce(0, { $0 + $1.photoCount }) == photos.count else { return }
+        var start = 0
+        for dish in draft {
+            dishes.append(Dish(photos: Array(photos[start..<start + dish.photoCount]), estimate: dish.estimate,
+                               itemIDs: dish.entryIndexes.map { itemIDs[$0] }))
+            start += dish.photoCount
+        }
+    }
+
+    /// Plats à écrire dans le brouillon ; un aliment retiré du repas n'y figure plus.
+    func draft(itemIDs: [UUID]) -> [MealDraftSnapshot.Dish] {
+        dishes.map { dish in
+            .init(entryIndexes: dish.itemIDs.compactMap(itemIDs.firstIndex(of:)), photoCount: dish.photos.count, estimate: dish.estimate)
+        }
+    }
+
     var isEmpty: Bool { dishes.isEmpty }
     var photos: [Data] { dishes.flatMap(\.photos) }
 
@@ -41,6 +62,24 @@ struct PlateMealBuffer {
         }
         dishes.append(dish)
         return []
+    }
+}
+
+/// Nouvelle photo alors qu'un plat est déjà dans le repas : demandé avant l'analyse, sinon ses aliments pourraient être
+/// comptés deux fois (décision de conception).
+struct PlateFirstChoiceSection: View {
+    let lastDish: PlateMealBuffer.Dish
+    var onChoose: (PlateViewKind) -> Void
+
+    var body: some View {
+        Section {
+            Button("Même plat, autre vue") { onChoose(.sameDish) }
+            Button("Autre plat du repas") { onChoose(.otherDish) }
+        } header: {
+            Text("Même plat ou autre plat ?")
+        } footer: {
+            Text("Dernier plat ajouté : \(lastDish.estimate.items.map(\.name).joined(separator: ", ")). Le même plat est analysé de nouveau et remplace ces aliments. Un autre plat s'ajoute au repas.")
+        }
     }
 }
 

@@ -17,7 +17,7 @@ let package = Package(
     targets: [
         // Catalogue des aliments frais (Ciqual), cherché par FreshFoods.catalogURL().
         // Options du compilateur : Xcode 26.6 (Mac de développement, Xcode 27 impossible) abandonne sinon les longues vues SwiftUI.
-        .target(name: "GlucoprotKit", resources: [.copy("ciqual-frais.json")],
+        .target(name: "GlucoprotKit", resources: [.copy("ciqual-frais.json"), .copy("default-foods.json")],
                 swiftSettings: [.unsafeFlags(["-Xfrontend", "-enable-constraint-solver-performance-hacks",
                                               "-Xfrontend", "-solver-memory-threshold=2000000000",
                                              "-Xfrontend", "-solver-expression-time-threshold=600"])]),

@@ -111,7 +111,8 @@ enum MedicalExport {
                        onlyEventful: Bool? = nil) -> Charts {
         let interval = period.interval(now: now, calendar: calendar)
         let previous = period.previous(now: now, calendar: calendar)
-        let review = inputs.review
+        var review = inputs.review
+        review.readings = inputs.trustedReadings
         let sensor = review.readings.filter { $0.source.isSensor }.sorted { $0.date < $1.date }
         let current = sensor.filter { interval.contains($0.date) }
         let before = sensor.filter { previous.contains($0.date) }
@@ -179,7 +180,8 @@ enum MedicalExport {
             guard let day = night.date, interval.contains(day), let minutes = night.totalUsage else { return nil }
             return Charts.Night(day: day, hours: minutes / 60, ahi: night.ahi)
         }.sorted { $0.day < $1.day }
-        charts.summary = summary(charts, meals: meals, interval: interval, calendar: calendar)
+        charts.summary = summary(charts, meals: meals, interval: interval, calendar: calendar,
+                                 suspect: SensorDoubt.excludedDuration(in: interval, intervals: review.settings.suspectIntervals))
         if charts.tracksGlucose, !charts.hourly.isEmpty {
             charts.hourlyTable = Table(title: "Profil glycémique par heure (mg/dL)",
                                        header: ["Heure", "p5", "p25", "Médiane", "p75", "p95"],
@@ -258,7 +260,8 @@ enum MedicalExport {
         return rows.map { Charts.Indicator(label: $0.0, current: now[$0.1] ?? "n/d", previous: old[$0.1] ?? "n/d") }
     }
 
-    private static func summary(_ charts: Charts, meals: [Meal], interval: DateInterval, calendar: Calendar) -> [String] {
+    private static func summary(_ charts: Charts, meals: [Meal], interval: DateInterval, calendar: Calendar,
+                                suspect: TimeInterval) -> [String] {
         let dayCount = max(1, Int((interval.duration / 86_400).rounded(.up)))
         var lines: [String] = []
         if charts.tracksGlucose {
@@ -266,6 +269,9 @@ enum MedicalExport {
             let coverage = min(100, Double(readings) / (Double(dayCount) * 288) * 100)
             lines.append("Couverture du capteur : \(fr(coverage, 0)) %")
             lines.append("Données du capteur manquantes : \(fr(100 - coverage, 0)) %")
+            if suspect > 0 {
+                lines.append("Capteur jugé suspect : \(duration(minutes: suspect / 60)) exclues des statistiques, ni comptées comme mesurées ni dans la cible")
+            }
             lines.append("Hypoglycémies (< 70) : \(charts.hypos.count) épisodes, dont \(charts.hypos.filter { $0.context == "nuit" }.count) la nuit (0 h–6 h) ; "
                 + "\(charts.hypos.filter { $0.extreme < 54 }.count) sous 54")
             lines.append("Hyperglycémies (> 250) : \(charts.hyperCount) épisodes")
@@ -294,7 +300,8 @@ enum MedicalExport {
 
     /// Tableaux détaillés de fin de PDF, seulement ceux qui ont des lignes.
     static func annexes(_ inputs: ReportInputs, interval: DateInterval, calendar: Calendar = .current) -> [Table] {
-        let review = inputs.review
+        var review = inputs.review
+        review.readings = inputs.trustedReadings
         let glucose = review.settings.tracksGlucose
         let sensor = review.readings.filter { $0.source.isSensor && interval.contains($0.date) }.sorted { $0.date < $1.date }
         let meals = review.meals.filter { interval.contains($0.date) }.sorted { $0.date < $1.date }
@@ -421,7 +428,7 @@ enum MedicalExport {
                 },
             widths: [1.6, 1, 1, 1, 1, 1]))
         if glucose, let loop = inputs.loop {
-            tables += loopTables(inputs, loop: loop, sensor: sensor, interval: interval, calendar: calendar)
+            tables += loopTables(inputs, loop: loop, interval: interval, calendar: calendar)
         }
         return tables.filter { !$0.rows.isEmpty }
     }

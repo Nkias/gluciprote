@@ -250,6 +250,10 @@ enum CareAgendaStore {
     }
 
     static func save(_ agenda: CareAgenda) -> Bool {
+        // Fichier présent mais illisible : mis de côté avant d'être remplacé.
+        if FileManager.default.fileExists(atPath: url.path),
+           (try? Data(contentsOf: url)).flatMap({ try? JSONDecoder().decode(CareAgenda.self, from: $0) }) == nil,
+           !UnreadableFile.preserve(url) { return false }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(agenda).write(to: url, options: .atomic)

@@ -1,5 +1,5 @@
 // Dose de repas mise en attente pendant un bolus en cours (point 65). Fonctions pures : l'instant est un paramètre,
-// rien n'est envoyé à la pompe ici. Le branchement dans Loop (compte à rebours de 20 s en boucle fermée) est ailleurs.
+// rien n'est envoyé à la pompe ici. Le branchement dans Loop (compte à rebours de 12 s en boucle fermée) est ailleurs.
 import Foundation
 
 /// Dose de repas en attente de la fin d'un bolus. Persistable.
@@ -15,10 +15,18 @@ public struct MealDoseHold: Codable, Equatable, Sendable {
     /// Vrai : l'attente ne vient pas d'un bolus mais de données de Loop trop anciennes (repas saisi, 14/12/2026).
     /// La dose attend la prochaine boucle, au plus `freshDataLifetime`.
     public var waitsForFreshData: Bool
+    /// Vrai : prévision basse calculée SANS ce repas (V103, dîner). Ses glucides sont écrits d'abord, la dose est
+    /// ensuite jugée sur une prévision qui les contient.
+    public var waitsForMealForecast: Bool
+    /// Écriture des glucides dans Loop, signalée par Gluciprote ; nil : pas encore écrits.
+    public var carbsWrittenAt: Date?
 
     public init(id: String, carbs: Double, mealDate: Date, holdStart: Date, estimatedBolusEnd: Date,
-                unitsIndicated: Bool = false, waitsForFreshData: Bool = false) {
+                unitsIndicated: Bool = false, waitsForFreshData: Bool = false, waitsForMealForecast: Bool = false,
+                carbsWrittenAt: Date? = nil) {
         self.unitsIndicated = unitsIndicated
+        self.waitsForMealForecast = waitsForMealForecast
+        self.carbsWrittenAt = carbsWrittenAt
         self.waitsForFreshData = waitsForFreshData
         self.id = id
         self.carbs = carbs
@@ -30,7 +38,8 @@ public struct MealDoseHold: Codable, Equatable, Sendable {
 
 extension MealDoseHold {
     private enum CodingKeys: String, CodingKey {
-        case id, carbs, mealDate, holdStart, estimatedBolusEnd, unitsIndicated, waitsForFreshData
+        case id, carbs, mealDate, holdStart, estimatedBolusEnd, unitsIndicated, waitsForFreshData, waitsForMealForecast
+        case carbsWrittenAt
     }
 
     /// Décodage tolérant : un état enregistré avant l'indicateur n'a pas la clé, la dose est alors non indiquée.
@@ -42,7 +51,9 @@ extension MealDoseHold {
                   holdStart: try container.decode(Date.self, forKey: .holdStart),
                   estimatedBolusEnd: try container.decode(Date.self, forKey: .estimatedBolusEnd),
                   unitsIndicated: try container.decodeIfPresent(Bool.self, forKey: .unitsIndicated) ?? false,
-                  waitsForFreshData: try container.decodeIfPresent(Bool.self, forKey: .waitsForFreshData) ?? false)
+                  waitsForFreshData: try container.decodeIfPresent(Bool.self, forKey: .waitsForFreshData) ?? false,
+                  waitsForMealForecast: try container.decodeIfPresent(Bool.self, forKey: .waitsForMealForecast) ?? false,
+                  carbsWrittenAt: try container.decodeIfPresent(Date.self, forKey: .carbsWrittenAt))
     }
 }
 
@@ -50,7 +61,7 @@ extension MealDoseHold {
 public enum MealDoseHoldDecision: Equatable, Sendable {
     /// Rien ne part, l'attente continue.
     case wait
-    /// Dose recalculée à envoyer par le circuit ordinaire (en boucle fermée : compte à rebours de 20 s annulable).
+    /// Dose recalculée à envoyer par le circuit ordinaire (en boucle fermée : compte à rebours de 12 s annulable).
     case propose(units: Double)
     /// L'attente s'arrête, rien n'est envoyé ; la raison est un message affichable.
     case abandon(reason: String)
@@ -80,6 +91,18 @@ public enum MealDoseHoldPolicy {
     public static let freshDataLifetime: TimeInterval = 5 * 60
     public static let freshDataExpiredText = "Données de Loop restées trop anciennes ou illisibles plus de 5 min : dose Gluciprote abandonnée ; glucides enregistrés dans Loop"
 
+    // MARK: - Prévision calculée sans le repas (V103)
+
+    public static let mealForecastWaitingText = "Dose en attente de la prévision avec ce repas"
+    /// Une fois la prévision reçue, temps laissé au délai annulable de 12 s et à la confirmation.
+    public static let mealForecastLifetime: TimeInterval = MealForecastFreshness.lifetime + 4 * 60
+
+    /// La dose attend une prévision contenant le repas quand Face ID n'est demandé QUE pour une prévision basse.
+    public static func shouldWaitForMealForecast(_ verdict: UserDoseGate.Verdict) -> Bool {
+        guard case .needsFaceID(let reasons) = verdict else { return false }
+        return SafeMealPart.isOffered(for: reasons)
+    }
+
     /// Vrai quand le motif du refus est seulement l'absence ou l'âge des données (aucun autre contrôle n'est en cause).
     public static func isStaleDataRefusal(_ why: String?) -> Bool {
         why == noLoopYetText || why == staleDataText
@@ -90,12 +113,19 @@ public enum MealDoseHoldPolicy {
         now >= expiration(of: hold) ? .abandon(reason: expiredReason(of: hold)) : .wait
     }
 
-    static func expiredReason(of hold: MealDoseHold) -> String {
-        hold.waitsForFreshData ? freshDataExpiredText : expiredAbandonText
+    public static let mealForecastBlockedText = "Dose restée bloquée par une sécurité de Loop pendant l'attente : dose Gluciprote abandonnée ; glucides enregistrés dans Loop"
+
+    static func expiredReason(of hold: MealDoseHold, forecastDate: Date? = nil) -> String {
+        if hold.waitsForMealForecast {
+            return MealForecastFreshness.includesMeal(forecastDate: forecastDate, carbsWrittenAt: hold.carbsWrittenAt)
+                ? mealForecastBlockedText : MealForecastFreshness.expiredText
+        }
+        return hold.waitsForFreshData ? freshDataExpiredText : expiredAbandonText
     }
 
     /// Instant d'expiration : fin estimée + 10 min (bolus) ou mise en attente + 5 min (données anciennes).
     public static func expiration(of hold: MealDoseHold) -> Date {
+        if hold.waitsForMealForecast { return hold.holdStart.addingTimeInterval(mealForecastLifetime) }
         if hold.waitsForFreshData { return hold.holdStart.addingTimeInterval(freshDataLifetime) }
         return hold.estimatedBolusEnd.addingTimeInterval(expirationMinutesAfterEstimatedEnd * secondsPerMinute)
     }
@@ -116,9 +146,14 @@ public enum MealDoseHoldPolicy {
     /// 6. sinon : proposition de la dose recalculée.
     public static func decide(hold: MealDoseHold, now: Date, bolusInProgress: Bool, manualBolusSinceHold: Bool,
                               recalculatedUnits: Double, indicatedUnits: Double? = nil,
-                              otherLocks: [SafetyLock]) -> MealDoseHoldDecision {
+                              otherLocks: [SafetyLock], forecastDate: Date? = nil) -> MealDoseHoldDecision {
         if manualBolusSinceHold { return .abandon(reason: manualBolusAbandonText) }
-        if now >= expiration(of: hold) { return .abandon(reason: expiredReason(of: hold)) }
+        if now >= expiration(of: hold) { return .abandon(reason: expiredReason(of: hold, forecastDate: forecastDate)) }
+        if hold.waitsForMealForecast,
+           !MealForecastFreshness.includesMeal(forecastDate: forecastDate, carbsWrittenAt: hold.carbsWrittenAt) {
+            return now >= hold.holdStart.addingTimeInterval(MealForecastFreshness.lifetime)
+                ? .abandon(reason: MealForecastFreshness.expiredText) : .wait
+        }
         if bolusInProgress { return .wait }
         // Attente de données : un autre verrou n'attend pas, la dose est proposée et la revérification la refuse tout de suite.
         if !otherLocks.isEmpty && !hold.waitsForFreshData { return .wait }
@@ -133,7 +168,7 @@ public enum MealDoseHoldPolicy {
         return .propose(units: recalculatedUnits)
     }
 
-    /// Issue de la confirmation, après le second compte à rebours de 20 s de Gluciprote.
+    /// Issue de la confirmation, après le second compte à rebours de 12 s de Gluciprote.
     public enum Confirmation: Equatable, Sendable {
         case send(units: Double)
         /// Dose indiquée : un nouveau bolus est en cours, elle reste en attente (même demande) et sera redemandée.

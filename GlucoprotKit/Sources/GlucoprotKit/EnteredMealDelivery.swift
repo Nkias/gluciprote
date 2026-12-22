@@ -9,6 +9,7 @@ final class EnteredMealDelivery {
     var message: String?
     var asksSecondMeal = false
     private var task: Task<Void, Never>?
+    @ObservationIgnored private var takeoverTask: Task<Void, Never>?
     private var secondMeal: (() -> Void)?
 
     /// R10 : demande persistée pendant le délai, reprise si l'app est relancée (moins de 90 s) ou refusée (plus).
@@ -31,7 +32,7 @@ final class EnteredMealDelivery {
         }
     }
     /// Point 65 : dose mise en attente par Loop pendant un bolus en cours. Les glucides sont déjà dans Loop (jamais renvoyés) ;
-    /// la dose recalculée est confirmée après un second compte à rebours de 20 s annulable.
+    /// la dose recalculée est confirmée après un second compte à rebours de 12 s annulable.
     struct Held: Codable, Equatable {
         var mealID: UUID
         var foodType: String
@@ -117,7 +118,7 @@ final class EnteredMealDelivery {
         message = text ?? EnteredMealPolicy.noInsulinCarbsInLoopText
     }
 
-    /// Point 65, à chaque changement côté Loop : la dose recalculée est prête, relance du compte à rebours existant de 20 s
+    /// Point 65, à chaque changement côté Loop : la dose recalculée est prête, relance du compte à rebours existant de 12 s
     /// (même code que la saisie) ; l'attente a disparu, aucune dose.
     func checkHeldMeal(bridge: GlucoprotLoopBridge, store: Store) {
         guard let held = Self.held, pendingMealID == nil, seconds == nil, task == nil else { return }
@@ -220,7 +221,7 @@ final class EnteredMealDelivery {
         EnteredMealCarbs.reserve(meal.id)
         self.units = units
         message = nil
-        seconds = 20
+        seconds = EnteredMealMessages.countdownSeconds
         pendingMealID = meal.id
         storeRef = store
         bridgeRef = bridge
@@ -235,7 +236,10 @@ final class EnteredMealDelivery {
                     cumulativeNetUnits: units, alreadySent: 0, elapsed: Date.now.timeIntervalSince(started))
                 if case .countdown(let remaining) = decision {
                     seconds = remaining
-                    do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+                    // Réveil au prochain changement de seconde affichée, au lieu de cinq fois par seconde.
+                    let elapsed = max(0, Date.now.timeIntervalSince(started))
+                    let wait = max(0.05, 1 - elapsed.truncatingRemainder(dividingBy: 1))
+                    do { try await Task.sleep(for: .seconds(wait)) } catch { return }
                     continue
                 }
                 guard !Task.isCancelled else { return }
@@ -262,7 +266,8 @@ final class EnteredMealDelivery {
                         Self.held = Held(mealID: meal.id, foodType: foodType, since: .now, unitsIndicated: unitsIndicated)
                         Task { @MainActor in
                             await self.sendCarbsAfterAdmission(meal: meal, carbs: carbs, foodType: foodType, bridge: bridge, store: store)
-                            if !LoopMealLog.contains(meal.id) { self.finishHeldNoDose(meal.id, store: store) }
+                            guard LoopMealLog.contains(meal.id) else { return self.finishHeldNoDose(meal.id, store: store) }
+                            bridge.enteredMealCarbsWritten(requestID: meal.id)
                         }
                         return
                     }
@@ -310,11 +315,64 @@ final class EnteredMealDelivery {
         }
     }
 
+    /// Repas repris par un repas automatique : Loop envoie le reste. Le bandeau décompte le même délai que Loop, seconde
+    /// par seconde (avant la V103, le texte restait figé). Affichage seul : rien n'est envoyé d'ici.
+    /// `status` : état lu dans Loop après le délai, relu jusqu'au résultat (vraie raison de l'attente, V103).
+    func showTakeover(alreadySent: Double?, remainder: Double?, admitted: Bool, surplusText: String?,
+                      status: (@MainActor () -> (text: String, settled: Bool)?)? = nil) {
+        let end = Date.now.addingTimeInterval(Double(EnteredMealMessages.countdownSeconds))
+        func text(_ seconds: Int) -> String {
+            EnteredMealMessages.takeover(alreadySent: alreadySent, remainder: remainder, admitted: admitted,
+                                         surplusText: surplusText, seconds: seconds)
+        }
+        takeoverTask?.cancel()
+        var shown = text(EnteredMealMessages.countdownSeconds)
+        message = shown
+        guard shown != text(0) else { return }   // aucun envoi annoncé : rien à décompter
+        takeoverTask = Task { @MainActor in
+            while true {
+                do { try await Task.sleep(for: .seconds(max(0.05, end.timeIntervalSinceNow.truncatingRemainder(dividingBy: 1)))) }
+                catch { return }
+                // Bandeau fermé d'un toucher, ou remplacé par un autre message : il n'est pas réécrit.
+                guard message == shown else { return }
+                let left = max(0, Int(end.timeIntervalSinceNow.rounded(.up)))
+                shown = text(left)
+                message = shown
+                if left == 0 { break }
+            }
+            guard let status else { return }
+            // Au plus l'attente maximale de Loop (30 min), avec une marge.
+            while Date.now < end.addingTimeInterval(31 * 60) {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard message == shown else { return }
+                guard let state = status() else {
+                    // Saisie close sans envoi (repas repris ou arrêté par l'utilisateur) : le bandeau n'annonce plus rien.
+                    message = nil
+                    return
+                }
+                shown = EnteredMealMessages.takeover(alreadySent: alreadySent, status: state.text, surplusText: surplusText)
+                message = shown
+                if state.settled { return }
+            }
+        }
+    }
+
     private func sendCarbsAfterAdmission(meal: Meal, carbs: Double, foodType: String, bridge: GlucoprotLoopBridge,
                                          store: Store) async {
         let sent = await EnteredMealCarbs.sendAfterAdmission(meal: meal, carbs: carbs, foodType: foodType, bridge: bridge)
         // Dose partie, glucides refusés : retirés du journal, la reprise automatique les renverra (jamais de dose, bolus 0).
         if !sent { message = "Dose envoyée, mais glucides non enregistrés dans Loop : ils seront renvoyés." }
+    }
+}
+
+/// « Annuler tous les bolus » : arrête aussi le délai de 12 s d'un repas saisi. Même effet que « Annuler » du
+/// bandeau : aucune insuline, glucides gardés. Vrai si une dose attendait.
+public enum EnteredMealCountdown {
+    @MainActor @discardableResult
+    public static func cancelPending() -> Bool {
+        guard EnteredMealDelivery.shared.seconds != nil || EnteredMealDelivery.persisted != nil else { return false }
+        EnteredMealDelivery.shared.cancel()
+        return true
     }
 }
 
@@ -396,11 +454,12 @@ extension Store {
     func attachEnteredMealDeliveries(bridge: GlucoprotLoopBridge) {
         let since = Date.now.addingTimeInterval(-8 * 3600)
         var updated = meals
-        for index in updated.indices where updated[index].date > since && updated[index].automaticEpisodeID == nil
-            && updated[index].loopDoseCancelled != true {
+        for index in updated.indices where updated[index].date > since && updated[index].automaticEpisodeID == nil {
             guard let units = bridge.enteredMealDelivered(requestID: updated[index].id),
-                  updated[index].enteredRequestUnits != units else { continue }
+                  updated[index].enteredRequestUnits != units || updated[index].loopDoseCancelled == true else { continue }
             updated[index].enteredRequestUnits = units
+            // V103 : dose refusée puis partie en deux parts. La pompe l'a confirmée, le repas n'est plus « sans dose ».
+            updated[index].loopDoseCancelled = nil
         }
         if meals != updated { meals = updated }
     }

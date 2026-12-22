@@ -61,6 +61,8 @@ final class ClaudeHistory {
 
     /// Date du fichier à notre dernière lecture ou écriture : plus récente, l'autre app l'a modifié.
     @ObservationIgnored private var lastSync: Date?
+    /// L'historique existe mais n'a pas été lu : il est mis de côté avant toute réécriture.
+    @ObservationIgnored private var unread = false
 
     private static var localFolder: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -80,23 +82,29 @@ final class ClaudeHistory {
         if let data = try? Data(contentsOf: Self.fileURL),
            let saved = try? JSONDecoder().decode([ClaudeEntry].self, from: data) {
             entries = saved
+            lastSync = Self.fileDate
+        } else {
+            unread = FileManager.default.fileExists(atPath: Self.fileURL.path)
         }
-        lastSync = Self.fileDate
     }
 
     /// Une seule fois par app : ajoute ses réponses et leurs photos à l'historique partagé.
     /// L'historique propre reste en place, comme le fichier du Store.
     private static func prepareSharedFolder() {
-        let flag = "claudeHistory.shared.merged"
+        let flag = StorageKeys.claudeHistoryMerged
         let manager = FileManager.default
         guard folder != localFolder, !UserDefaults.standard.bool(forKey: flag) else { return }
-        defer { UserDefaults.standard.set(true, forKey: flag) }
+        // Repère posé seulement après la réussite : un échec est retenté au lancement suivant.
+        func done() { UserDefaults.standard.set(true, forKey: flag) }
         try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
         let decoder = JSONDecoder()
         let local = (try? Data(contentsOf: localFolder.appendingPathComponent("history.json")))
             .flatMap { try? decoder.decode([ClaudeEntry].self, from: $0) } ?? []
-        guard !local.isEmpty else { return }
-        let shared = (try? Data(contentsOf: fileURL)).flatMap { try? decoder.decode([ClaudeEntry].self, from: $0) } ?? []
+        guard !local.isEmpty else { return done() }
+        let saved = (try? Data(contentsOf: fileURL)).flatMap { try? decoder.decode([ClaudeEntry].self, from: $0) }
+        // Historique partagé illisible : jamais remplacé par le nôtre.
+        if saved == nil && manager.fileExists(atPath: fileURL.path) { return }
+        let shared = saved ?? []
         let known = Set(shared.map(\.id))
         let added = local.filter { !known.contains($0.id) }
         for entry in added where entry.hasImage {
@@ -105,7 +113,8 @@ final class ClaudeHistory {
         }
         let merged = (shared + added).sorted { $0.date > $1.date }
         guard let data = try? JSONEncoder().encode(merged) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        guard (try? data.write(to: fileURL, options: .atomic)) != nil else { return }
+        done()
     }
 
     /// Relit l'historique si l'autre app (Loop ou Gluciprote) l'a modifié depuis notre dernier passage.
@@ -116,6 +125,7 @@ final class ClaudeHistory {
         else { return }
         entries = saved
         lastSync = date
+        unread = false
     }
 
     /// Ajoute une réponse en tête de l'historique, avec sa photo s'il y en a une.
@@ -156,6 +166,10 @@ final class ClaudeHistory {
     }
 
     private func save() {
+        if unread {
+            guard UnreadableFile.preserve(Self.fileURL) else { return }
+            unread = false
+        }
         guard let data = try? JSONEncoder().encode(entries) else { return }
         try? data.write(to: Self.fileURL, options: .atomic)
         lastSync = Self.fileDate

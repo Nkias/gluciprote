@@ -22,6 +22,8 @@ results, at [cheu.myspheremedia.com/gluciprote](https://cheu.myspheremedia.com/g
 > - Meal estimates (photo, search, AI) are **approximate**: check every value.
 > - An AI can be wrong. It explains and suggests; it never replaces your care team.
 > - Always keep a way to measure and correct without the app (pen, glucose meter).
+> - Before installing or updating, read the usage warnings and known limits of the release in the
+>   [changelog](CHANGELOG.md) (in French). Version 1.4.0 changes insulin calculation and delivery rules.
 > - **We do not distribute any compiled app**: no App Store, no public TestFlight. This repository contains
 >   source code only.
 

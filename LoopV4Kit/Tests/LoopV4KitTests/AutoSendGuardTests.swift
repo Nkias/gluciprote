@@ -42,6 +42,18 @@ final class AutoSendGuardTests: XCTestCase {
         XCTAssertEqual(recheck(age: nil, now: date(6, 15, 0)), .sensorStale)
     }
 
+    /// V103 : un bolus duo ou carré, décidé avec Face ID, part dans tous les modes ; pompe et capteur restent contrôlés.
+    func testPlannedUserDoseLeavesInEveryMode() {
+        func why(_ mode: LoopMode, piloted: Bool = true, age: TimeInterval = 60, planned: Bool = true) -> ClosedCorrectionPolicy.Withheld? {
+            AutoSendRecheck.refusal(mode: mode, isCorrection: true, pumpPiloted: piloted, glucoseAge: age, now: date(6, 2, 0, 0),
+                                    timeZone: paris, userDecision: true, plannedUserDose: planned)
+        }
+        for mode in LoopMode.allCases { XCTAssertNil(why(mode), "\(mode)") }
+        XCTAssertEqual(why(.semiClosed, planned: false), .modeChanged)
+        XCTAssertEqual(why(.open, piloted: false), .notPiloted)
+        XCTAssertEqual(why(.open, age: 3600), .sensorStale)
+    }
+
     func testReservationIsExclusiveAndExpires() {
         let reservation = AutoSendReservation()
         XCTAssertNotNil(reservation.acquire(uptime: 1000))

@@ -249,7 +249,7 @@ final class HealthSync {
     static let pumpWindow: TimeInterval = 24 * 3600
     /// Loop garde 7 jours de glucides : on les lit sur 6 jours, ceux d'avant ne sont jamais supprimés.
     static let loopCarbWindow: TimeInterval = 6 * 86_400
-    nonisolated private static let heartbeatKey = "glucoprot.health.inLoopHeartbeat"
+    nonisolated private static let heartbeatKey = StorageKeys.healthHeartbeat
     nonisolated private static let suiteName = AppGroup.identifier
 
     init(store: Store) {
@@ -380,15 +380,24 @@ final class HealthSync {
         let linkedLoopCarbs = LoopMealLog.links.carbEntries
         let dropWeight = !client.canWriteWeight
         do {
-            let prepared = await Task.detached(priority: .utility) {
-                Self.prepare(saved: HealthLedger.load(), source: source, now: now, meals: meals, penBasals: penBasals,
-                             readings: readings, pumpDeliveries: pumpDeliveries, pumpConfigured: pumpConfigured,
-                             loopCarbs: loopCarbs, linkedLoopCarbs: linkedLoopCarbs, weights: weights)
+            let (prepared, rewrite) = await Task.detached(priority: .utility) {
+                let saved = HealthLedger.load()
+                let prepared = Self.prepare(saved: saved, source: source, now: now, meals: meals, penBasals: penBasals,
+                                            readings: readings, pumpDeliveries: pumpDeliveries, pumpConfigured: pumpConfigured,
+                                            loopCarbs: loopCarbs, linkedLoopCarbs: linkedLoopCarbs, weights: weights)
+                return (prepared, Self.mustRewrite(saved: saved, prepared: prepared.ledger, source: source))
             }.value
             var ledger = prepared.ledger
             let since = prepared.since, records = prepared.records
-            // Entrées oubliées ou adoptées : enregistré tout de suite, même si rien n'est écrit ensuite.
-            if prepared.changed { await Self.persist(ledger) }
+            // Entrées adoptées (ou toutes oubliées) : enregistré tout de suite, même si rien n'est écrit ensuite.
+            if rewrite {
+                _ = await Task.detached(priority: .utility) {
+                    HealthLedger.update {
+                        if source == .inLoop { _ = $0.adoptStandaloneEntries() }
+                        $0.purge(now: now)
+                    }
+                }.value
+            }
             var existing: [HealthExistingSample] = []
             if prepared.isFirstPass {
                 // Premier passage : tout l'historique, sauf ce qui est déjà dans Santé (Loop a pu l'y écrire).
@@ -399,9 +408,9 @@ final class HealthSync {
                 ledger = await Task.detached(priority: .utility) {
                     var marked = ledger
                     marked.markExisting(records, existing: found, source: source)
+                    HealthLedger.update(fallback: marked) { $0.markExisting(records, existing: found, source: source) }
                     return marked
                 }.value
-                await Self.persist(ledger)
             }
             foreignGlucoseDetected = try await client.hasForeignGlucose(since: now.addingTimeInterval(-24 * 3600))
             let planned = ledger, found = existing, dropGlucose = foreignGlucoseDetected
@@ -415,6 +424,7 @@ final class HealthSync {
             deletionsSuspended = guarded.suspended
             deferredCount = guarded.ops.filter { if case .deferred = $0 { true } else { false } }.count
             error = await write(guarded.ops, ledger: &ledger, source: source)
+            _ = await Task.detached(priority: .utility) { HealthLedger.compactIfNeeded(now: now) }.value
         } catch {
             self.error = Self.message(error)
         }
@@ -457,9 +467,17 @@ final class HealthSync {
         return (ops.filter { !isDelete($0) }, true)
     }
 
-    /// Écrit le registre hors du fil principal.
-    private static func persist(_ ledger: HealthLedger) async {
-        _ = await Task.detached(priority: .utility) { ledger.save() }.value
+    /// Faut-il réécrire le registre dès le début du passage ? Oui pour une adoption, ou si l'oubli des vieilles
+    /// entrées le vide (la fenêtre du passage suivant en dépend). Sinon l'oubli est refait en mémoire à chaque
+    /// passage et attend la compaction du jour : une vieille entrée sort presque à chaque glycémie.
+    nonisolated static func mustRewrite(saved: HealthLedger?, prepared: HealthLedger, source: HealthSource) -> Bool {
+        guard let saved, !saved.entries.isEmpty else { return false }
+        return prepared.entries.isEmpty || (source == .inLoop && saved.entries.values.contains { $0.source == .standalone })
+    }
+
+    /// Ajoute au journal du registre, hors du fil principal. Faux si rien n'a pu être écrit.
+    private static func persist(_ syncIDs: [String], of ledger: HealthLedger) async -> Bool {
+        await Task.detached(priority: .utility) { ledger.persist(syncIDs) }.value
     }
 
     /// Loop renvoie [] sur toute erreur de lecture : une pompe configurée sans aucune dose sur 24 h
@@ -502,6 +520,8 @@ final class HealthSync {
     /// Écrit le plan. `confirm` n'est appelé qu'après une écriture réussie. Renvoie la dernière erreur.
     private func write(_ ops: [HealthOp], ledger: inout HealthLedger, source: HealthSource) async -> String? {
         var failure: String?
+        // Confirmations pas encore sur le disque (écriture impossible) : retentées avec les suivantes.
+        var unsaved: [String] = []
         var writes: [(record: HealthRecord, version: Int, op: HealthOp)] = []
         for op in ops {
             switch op {
@@ -518,7 +538,8 @@ final class HealthSync {
                 do {
                     try await client.save(batch.map { ($0.record, $0.version) })
                     for write in batch { ledger.confirm(write.op, source: source) }
-                    await Self.persist(ledger)
+                    unsaved += batch.map(\.record.syncID)
+                    if await Self.persist(unsaved, of: ledger) { unsaved = [] }
                 } catch {
                     failure = Self.message(error)
                     break
@@ -530,7 +551,8 @@ final class HealthSync {
             do {
                 try await client.delete(syncID: syncID, kind: kind)
                 ledger.confirm(op, source: source)
-                await Self.persist(ledger)
+                unsaved.append(syncID)
+                if await Self.persist(unsaved, of: ledger) { unsaved = [] }
             } catch {
                 failure = Self.message(error)
             }

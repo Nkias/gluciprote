@@ -34,6 +34,8 @@ public enum DoseOrigin: String, Codable, CaseIterable, Equatable, Sendable {
         case highInsulinOnBoard, lowGlucose, lowForecast
         /// Valeur illisible : dans le doute, on demande.
         case unknownInsulinOnBoard, unknownGlucose
+        /// Verrous V2 (prévision sous 90) et V3 (baisse rapide) : à confirmer, jamais un abandon.
+        case lowPredictionLock, falling
     }
 
     /// Prévision minimale sous laquelle la dose est à confirmer (ambiguïté 15 : constante existante, 70 mg/dL).

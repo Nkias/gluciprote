@@ -58,6 +58,9 @@ public protocol GlucoprotLoopBridge: LoopMealCorrecting, LoopMealLogging {
     /// État des appareils lu dans Loop, en lecture seule (basale, dernière boucle, réservoir, patch, capteur). nil : indisponible.
     func deviceSnapshot(now: Date) -> LoopDeviceSnapshot?
 
+    /// Carte « Bolus duo » ou « Bolus carré » de Loop, la même que sur l'écran Loop. nil : rien à montrer.
+    @MainActor func splitBolusCard(now: Date) -> AnyView?
+
     /// Qui pilote la pompe, en clair : « PDM ou app Medtrum », ou « Loop · » suivi du nom de l'algorithme choisi.
     var pumpPilotSummary: String { get }
 
@@ -138,6 +141,8 @@ public protocol GlucoprotLoopBridge: LoopMealCorrecting, LoopMealLogging {
     var enteredMealClosedLoop: Bool { get }
     /// Épisode réellement en cours, distinct de la capacité `automaticMealDosing`.
     var enteredMealActiveEpisode: Bool { get }
+    /// rouvre l'épisode « Je mange » clos « dose complète » depuis moins de 3 h pour que la saisie le reprenne.
+    func reopenAnnouncedMealForEntry() -> Bool
     /// `carbs` : glucides du repas, pour que Loop recalcule la dose si elle doit attendre la fin d'un bolus en cours.
     /// `unitsIndicated` : l'utilisateur a indiqué la dose lui-même ; Loop l'envoie entière, sans découpage ni recalcul.
     func sendEnteredMeal(units: Double, carbs: Double, mealDate: Date, requestID: UUID, unitsIndicated: Bool,
@@ -146,12 +151,16 @@ public protocol GlucoprotLoopBridge: LoopMealCorrecting, LoopMealLogging {
     func heldEnteredMeal(requestID: UUID) -> HeldEnteredMeal
     /// Point 65 : Gluciprote renonce à la dose en attente (annulation, refus) : Loop l'abandonne, aucune insuline.
     func cancelHeldEnteredMeal(requestID: UUID)
+    /// Glucides de ce repas écrits dans Loop : la dose qui attendait une prévision les contenant peut être jugée (V103).
+    func enteredMealCarbsWritten(requestID: UUID)
     func incorporateEnteredMeal(totalUnits: Double, mealDate: Date, carbEntryID: UUID,
                                 completion: @escaping @MainActor (Bool) -> Void)
     var automaticMealDelivery: (episodeID: UUID, carbEntryIDs: [UUID], deliveredUnits: Double?)? { get }
     /// Dose réelle du reste prévu après la reprise d'une saisie (0 : aucun envoi) ; nil : inconnue.
     var enteredRemainderPlan: Double? { get }
-    /// R10 : compte à rebours de 20 s d'un repas saisi, début (`true`) et fin (`false`) : Loop suspend alors ses envois automatiques.
+    /// État du reste d'un repas saisi après les 12 s, avec la vraie raison d'une attente ; `settled` : plus rien ne changera.
+    var enteredRemainderStatus: (text: String, settled: Bool)? { get }
+    /// R10 : compte à rebours de 12 s d'un repas saisi, début (`true`) et fin (`false`) : Loop suspend alors ses envois automatiques.
     func enteredMealCountdown(began: Bool)
     /// R10 : reste d'une saisie au-delà du plafond d'épisode, à valider avec Face ID dans l'écran Bolus de Loop.
     var automaticMealSurplus: Double? { get }
@@ -196,6 +205,10 @@ public protocol GlucoprotLoopBridge: LoopMealCorrecting, LoopMealLogging {
     /// Règles de la garde anti-hypo de Loop (`HypoGuard`, LoopV4Kit), en lecture seule dans Alertes › Alertes programmées :
     /// les valeurs viennent des constantes de la garde, jamais recopiées ici. Vide quand Loop n'a pas de garde.
     var hypoGuardRules: [HypoGuardRuleLine] { get }
+    /// Réglages de la garde anti-hypo et du seuil de prévision basse (V103). nil : Gluciprote seule, sans garde.
+    func hypoGuardSettingsView() -> AnyView?
+    /// Bolus duo et carré : lancement et réglages, en tête de la page Alertes (V103, A3).
+    func splitBolusSettingsView() -> AnyView?
 
     /// Page « Activité en direct » de Loop (limites haute et basse de l'écran verrouillé), ouverte depuis Alertes ›
     /// Seuils d'alerte. nil : Gluciprote seule n'a pas cette page.
@@ -272,6 +285,9 @@ public protocol GlucoprotLoopBridge: LoopMealCorrecting, LoopMealLogging {
     /// réglages, événements, limites) et journées détaillées pour les jours de `detailedDays` (débuts de jour).
     /// nil : Loop ne fournit rien (rapport de Gluciprote seul). Lecture seule, rien n'est envoyé ni modifié.
     func careReportLoopData(from: Date, to: Date, detailedDays: Set<Date>) async -> CareReportLoopData?
+
+    /// Sensibilité et cible de Loop à l'heure donnée (mg/dL), pour le simulateur seulement ; nil : non fournies.
+    func hourTherapy(at date: Date) -> LoopHourTherapy?
 }
 
 /// Réglages thérapeutiques de Loop, en mg/dL. Calculés depuis la Configuration de Gluciprote.
@@ -510,7 +526,7 @@ public final class Glucoprot {
                 self?.update(rescheduleBasal: true)
                 // Alerte du bolus partie Loop fermé : grand message à l'ouverture.
                 self?.showPreBolusPromptIfDue()
-                // R10 : demande de repas persistée pendant les 20 s, reprise ou refusée après un relancement.
+                // R10 : demande de repas persistée pendant les 12 s, reprise ou refusée après un relancement.
                 if let self { EnteredMealDelivery.shared.resumePending(bridge: self.bridge, store: self.store) }
             }
         }
@@ -663,13 +679,13 @@ public final class Glucoprot {
             await importMeals()
             await correctMeals()
             await refresh()
-            // Montre ancienne : glycémie et insuline active de Loop, toutes les 5 min tant que Loop tourne.
-            await WatchCalendar.shared.refresh(store: store, loop: bridge)
             await monitor.check(store: store, libre: libre, syncSensor: false)
             // Loop v4, tant que l'utilisateur fait ses bolus : alerte « c'est l'heure du bolus » avant les repas habituels.
             await checkPreBolus()
             // Filet de sécurité : alerte à l'heure du repas, délivrée par l'iPhone même si Loop dort.
             await schedulePreBolusFallbacks()
+            // Montre ancienne : glycémie et insuline active de Loop, toutes les 5 min tant que Loop tourne.
+            await WatchCalendar.shared.refresh(store: store, loop: bridge)
             // Journal des prévisions : résultats des nouvelles mesures ; au retour au premier plan, jours sportifs
             // d'après Santé (même réglage « Lire l'activité » que Journée).
             store.completeForecasts()
@@ -867,12 +883,6 @@ enum LoopMealLog {
             }
         }
 
-        /// Toujours décodé (l'élément est consommé), nil si illisible.
-        private struct Lenient<Value: Decodable>: Decodable {
-            let value: Value?
-            init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
-        }
-
         var carbEntries: Set<UUID> { Set(byMeal.values.flatMap(\.carbSyncIDs).compactMap(UUID.init(uuidString:))) }
 
         /// Un repas supprimé garde son lien : sa suppression part dans Loop, et ses glucides, s'ils y restent,
@@ -882,7 +892,7 @@ enum LoopMealLog {
         }
     }
 
-    private static let linksKey = "glucoprot.meals.loopCarbLinks"
+    private static let linksKey = StorageKeys.loopCarbLinks
     private static let suiteName = AppGroup.identifier
 
     static var links: Links {
@@ -977,12 +987,14 @@ public extension GlucoprotLoopBridge {
     func unmuteAlerts() {}
 
     var hypoGuardRules: [HypoGuardRuleLine] { [] }
+    func hypoGuardSettingsView() -> AnyView? { nil }
+    func splitBolusSettingsView() -> AnyView? { nil }
     func liveActivitySettingsView() -> AnyView? { nil }
     func pumpReviewSection(focus: String?) -> AnyView? { nil }
     var pendingPumpReviews: Int { 0 }
 }
 
-/// Point 65 : où en est une dose de repas mise en attente par Loop. `ready` : dose recalculée à confirmer après 20 s ;
+/// Point 65 : où en est une dose de repas mise en attente par Loop. `ready` : dose recalculée à confirmer après 12 s ;
 /// `admitted` : la confirmation a été acceptée ; `gone` : plus d'attente (abandonnée, expirée ou inconnue) ;
 /// `abandoned` : dose en attente de données fraîches abandonnée, avec le motif réel de Loop.
 public enum HeldEnteredMeal: Equatable, Sendable {
@@ -993,6 +1005,7 @@ public enum HeldEnteredMeal: Equatable, Sendable {
 public extension GlucoprotLoopBridge {
     var enteredMealClosedLoop: Bool { false }
     var enteredMealActiveEpisode: Bool { false }
+    func reopenAnnouncedMealForEntry() -> Bool { false }
     var automaticMealDelivery: (episodeID: UUID, carbEntryIDs: [UUID], deliveredUnits: Double?)? { nil }
     var automaticMealDeliveryDidChange: Notification.Name? { nil }
     func enteredMealCountdown(began: Bool) {}
@@ -1008,18 +1021,35 @@ public extension GlucoprotLoopBridge {
     }
     func heldEnteredMeal(requestID: UUID) -> HeldEnteredMeal { .gone }
     func cancelHeldEnteredMeal(requestID: UUID) {}
+    func enteredMealCarbsWritten(requestID: UUID) {}
     func incorporateEnteredMeal(totalUnits: Double, mealDate: Date, carbEntryID: UUID,
                                 completion: @escaping @MainActor (Bool) -> Void) { completion(false) }
     func saveEnteredAutomaticMealCarbs(_ carbs: Double, date: Date, foodType: String) async
         -> (saved: Bool, carbEntryID: UUID?) { (false, nil) }
     var replaceableEstimatedCarbID: UUID? { nil }
     var enteredRemainderPlan: Double? { nil }
+    var enteredRemainderStatus: (text: String, settled: Bool)? { nil }
     func replaceEstimatedMealCarbs(_ carbs: Double, date: Date, foodType: String) async
         -> (saved: Bool, carbEntryID: UUID?) { (false, nil) }
     func appEstimatedCarbEntries(since start: Date) async -> [LoopCarbEntry]? { [] }
     func removeAppEstimate(_ id: UUID) async -> Bool { false }
     func writeReplacementCarbs(_ carbs: Double, date: Date, foodType: String) async
         -> (saved: Bool, carbEntryID: UUID?) { (false, nil) }
+}
+
+// Réponse par défaut : le simulateur garde les réglages de Gluciprote.
+public extension GlucoprotLoopBridge {
+    func hourTherapy(at date: Date) -> LoopHourTherapy? { nil }
+}
+
+/// Réglages de Loop d'une heure donnée, en mg/dL.
+public struct LoopHourTherapy: Equatable, Sendable {
+    public var sensitivity: Double?
+    public var target: Double?
+    public init(sensitivity: Double? = nil, target: Double? = nil) {
+        self.sensitivity = sensitivity
+        self.target = target
+    }
 }
 
 // Réponse par défaut : Loop ne fournit rien pour le rapport.
@@ -1094,15 +1124,18 @@ public struct CareReportLoopDay: Equatable, Sendable {
     /// Repas détectés par Loop ce jour-là, et parmi eux ceux sans saisie (même règle que le débrief).
     public var detectedMeals: Int
     public var unloggedMeals: Int
+    /// Écart du réservoir du jour, en clair (`DayReport.reservoirLine` de Loop) ; nil : rien à signaler ou pas lu.
+    public var reservoirLine: String?
 
     public init(day: Date, bolusByOrigin: [CareBolusOrigin: Double] = [:], basalDelivered: Double = 0, basalScheduled: Double = 0,
                 cuts: Int = 0, cutMinutes: Double = 0, pump: CarePumpDayTotals? = nil, discrepancies: Int = 0,
                 corrections: Int = 0, announcedByType: [CareAnnouncedMealType: Int] = [:], aperos: Int = 0,
-                detectedMeals: Int = 0, unloggedMeals: Int = 0) {
+                detectedMeals: Int = 0, unloggedMeals: Int = 0, reservoirLine: String? = nil) {
         self.day = day; self.bolusByOrigin = bolusByOrigin; self.basalDelivered = basalDelivered
         self.basalScheduled = basalScheduled; self.cuts = cuts; self.cutMinutes = cutMinutes; self.pump = pump
         self.discrepancies = discrepancies; self.corrections = corrections; self.announcedByType = announcedByType
         self.aperos = aperos; self.detectedMeals = detectedMeals; self.unloggedMeals = unloggedMeals
+        self.reservoirLine = reservoirLine
     }
 
     /// Bolus total du jour, toutes origines.
@@ -1208,4 +1241,8 @@ public struct CareReportLoopData {
         self.settingsChanges = settingsChanges; self.pilotPeriods = pilotPeriods; self.aperos = aperos
         self.alertLines = alertLines; self.gaps = gaps; self.limits = limits; self.dayDetails = dayDetails
     }
+}
+
+public extension GlucoprotLoopBridge {
+    @MainActor func splitBolusCard(now: Date) -> AnyView? { nil }
 }

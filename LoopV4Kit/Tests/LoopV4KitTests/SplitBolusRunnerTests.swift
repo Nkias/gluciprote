@@ -39,6 +39,78 @@ final class SplitBolusRunnerTests: XCTestCase {
         XCTAssertEqual(r.committedUnits, 0)
     }
 
+    /// duo lancé sur la version d'essai, rien n'est parti et rien n'était dit.
+    func testFirstSendNeverTriedIsAnnouncedOnceThenStillSent() throws {
+        let r = runner(); let b = Box()
+        let id = try XCTUnwrap(r.start(kind: .duo, totalUnits: 2.75, durationMinutes: nil, now: t0)).id
+        XCTAssertNil(r.takeFirstSendLate(planID: id, now: t0.addingTimeInterval(60)))
+        let late = t0.addingTimeInterval(125)
+        XCTAssertTrue(try XCTUnwrap(r.takeFirstSendLate(planID: id, now: late)).contains("1,35 U"))
+        XCTAssertNil(r.takeFirstSendLate(planID: id, now: late), "une seule annonce")
+        XCTAssertEqual(r.committedUnits, 2.75, accuracy: 1e-9)
+        r.tick(now: late, environment: env(b, glucose: late))
+        XCTAssertEqual(b.sent.count, 1)
+        XCTAssertEqual(b.sent[0], 1.35, accuracy: 1e-9)
+        XCTAssertNil(r.record?.note, "l'annonce disparaît une fois l'envoi livré")
+    }
+
+    /// V103 : premier envoi essayé puis reporté (pompe injoignable) : annoncé aussi, avec la raison, une seule fois.
+    func testPostponedFirstSendIsAnnouncedWithReason() throws {
+        for kind in [SplitBolusKind.duo, .square] {
+            let r = runner(); let b = Box()
+            let id = try XCTUnwrap(r.start(kind: kind, totalUnits: 4, durationMinutes: kind == .square ? 120 : nil, now: t0)).id
+            r.tick(now: t0, environment: env(b, glucose: t0, reachable: false))
+            XCTAssertEqual(b.sent, [])
+            let late = t0.addingTimeInterval(125)
+            let text = try XCTUnwrap(r.takeFirstSendLate(planID: id, now: late))
+            XCTAssertTrue(text.contains("n'est pas encore parti"), text)
+            XCTAssertTrue(text.contains("pompe injoignable"), text)
+            r.tick(now: late, environment: env(b, glucose: late, reachable: false))
+            XCTAssertNil(r.takeFirstSendLate(planID: id, now: late.addingTimeInterval(60)), "une seule annonce")
+            r.cancel(now: late)
+        }
+    }
+
+    /// V103 : un dernier envoi non confirmé n'est jamais présenté comme « terminé ».
+    func testUncertainLastSendAsksToCheckThePump() throws {
+        let r = runner(); let b = Box()
+        XCTAssertNotNil(r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0))
+        r.tick(now: t0, environment: env(b, glucose: t0))
+        let t1 = t0.addingTimeInterval(30 * 60)
+        r.tick(now: t1, environment: env(b, glucose: t1, auto: .uncertain))
+        XCTAssertFalse(r.isActive)
+        let card = try XCTUnwrap(SplitBolusStatus(record: r.record, now: r.record?.endedAt ?? t1))
+        XCTAssertEqual(card.phase, .stopped)
+        XCTAssertTrue(card.title.contains("à vérifier dans la pompe"), card.title)
+    }
+
+    func testNoLateAnnouncementWhenSentOrOtherPlan() throws {
+        let r = runner(); let b = Box()
+        let id = try XCTUnwrap(r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)).id
+        XCTAssertNil(r.takeFirstSendLate(planID: UUID(), now: t0.addingTimeInterval(300)))
+        r.tick(now: t0, environment: env(b, glucose: t0))
+        XCTAssertNil(r.takeFirstSendLate(planID: id, now: t0.addingTimeInterval(300)))
+    }
+
+    func testRefusalKnownBeforeFaceID() {
+        let r = runner()
+        XCTAssertNil(r.refusal(totalUnits: 10))
+        XCTAssertNotNil(r.refusal(totalUnits: 26))
+        r.limits = { (0.1, 25) }
+        XCTAssertTrue(r.refusal(totalUnits: 10)?.contains("0,1 U") == true)
+        r.limits = { (0.05, 25) }
+        r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
+        XCTAssertNotNil(r.refusal(totalUnits: 1))
+    }
+
+    func testSummarySaysWhatLeavesNowAndLater() throws {
+        let paris = try XCTUnwrap(TimeZone(identifier: "Europe/Paris"))
+        let duo = SplitBolusPlan(kind: .duo, totalUnits: 2.75, durationMinutes: nil, start: t0, settings: SplitBolusSettings())
+        XCTAssertEqual(duo.summary(timeZone: paris), "1,35 U maintenant, 1,4 U à \(LoopActions.time(t0.addingTimeInterval(1800), paris)).")
+        let square = SplitBolusPlan(kind: .square, totalUnits: 6, durationMinutes: 90, start: t0, settings: SplitBolusSettings())
+        XCTAssertTrue(square.summary(timeZone: paris).hasPrefix("\(square.sends.count) envois, un toutes les \(square.intervalMinutes) min : "))
+    }
+
     func testForecastBelowFloorCancelsRestWithAlert() {
         let r = runner(); let b = Box()
         r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
@@ -536,10 +608,49 @@ final class SplitBolusRunnerTests: XCTestCase {
         r.start(kind: .square, totalUnits: 1, durationMinutes: 60, now: t0)
         r.tick(now: t0, environment: env(b, glucose: t0))
         let rec = r.record!
-        XCTAssertEqual(SplitBolusBannerView.progressText(rec), "Bolus carré en cours : 0,10 U envoyées sur 1,00 U")
+        XCTAssertEqual(SplitBolusStatus(record: rec, now: t0)?.amounts, "Envoyé 0,10 U · Reste 0,90 U · Total 1,00 U")
         let c = SplitBolusBannerView.confirmationText(rec)
         XCTAssertEqual(c.title, "Interrompre le bolus carré ?")
         XCTAssertEqual(c.message, "Les 0,90 U restantes ne seront pas envoyées. Un envoi déjà transmis à la pompe peut encore se terminer.")
+    }
+
+    func testCardDuoFromStartToFourHoursAfterEnd() throws {
+        let r = runner(); let b = Box(); let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        func hour(_ d: Date) -> String { LoopActions.time(d, utc) }
+        r.start(kind: .duo, totalUnits: 4.3, durationMinutes: nil, now: t0)
+        r.tick(now: t0, environment: env(b, glucose: t0))
+        let t1 = t0.addingTimeInterval(30 * 60)
+        let active = try XCTUnwrap(SplitBolusStatus(record: r.record, now: t0, timeZone: utc))
+        XCTAssertEqual(active.phase, .active)
+        XCTAssertEqual(active.title, "Bolus duo en cours")
+        XCTAssertEqual(active.amounts, "Envoyé 2,15 U · Reste 2,15 U · Total 4,30 U")
+        XCTAssertEqual(active.next, "Prochain envoi : 2,15 U à \(hour(t1))")
+        XCTAssertEqual(active.progress, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(SplitBolusStatus(record: r.record, now: t1.addingTimeInterval(120), timeZone: utc)?.next,
+                       "Prochain envoi : 2,15 U en attente, prévu à \(hour(t1))")
+        r.clock = { t1 }
+        r.tick(now: t1, environment: env(b, glucose: t1))
+        let ended = try XCTUnwrap(r.record?.endedAt)
+        let done = try XCTUnwrap(SplitBolusStatus(record: r.record, now: ended, timeZone: utc))
+        XCTAssertEqual(done.phase, .done)
+        XCTAssertEqual(done.title, "Bolus duo terminé à \(hour(t1)) : 4,30 U envoyées")
+        XCTAssertNotNil(SplitBolusStatus(record: r.record, now: ended.addingTimeInterval(4 * 3600 - 1), timeZone: utc))
+        XCTAssertNil(SplitBolusStatus(record: r.record, now: ended.addingTimeInterval(4 * 3600), timeZone: utc))
+    }
+
+    func testCardSquareShowsLastSendAndStopReason() throws {
+        let r = runner(); let b = Box(); let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        r.start(kind: .square, totalUnits: 3, durationMinutes: 60, now: t0)
+        r.tick(now: t0, environment: env(b, glucose: t0))
+        let last = try XCTUnwrap(r.record?.plan.sends.last?.date)
+        XCTAssertEqual(SplitBolusStatus(record: r.record, now: t0, timeZone: utc)?.next?.hasSuffix("· fin à \(LoopActions.time(last, utc))"), true)
+        let sent = try XCTUnwrap(r.record?.plan.sentUnits)
+        r.clock = { self.t0.addingTimeInterval(60) }
+        r.cancel(now: t0.addingTimeInterval(60))
+        let stopped = try XCTUnwrap(SplitBolusStatus(record: r.record, now: t0.addingTimeInterval(120), timeZone: utc))
+        XCTAssertEqual(stopped.phase, .stopped)
+        XCTAssertEqual(stopped.amounts, "\(SplitBolusStatus.units(sent)) envoyées sur 3,00 U, \(SplitBolusStatus.units(3 - sent)) non envoyées")
+        XCTAssertNotNil(stopped.note)
     }
 
     func testInterruptFromBannerCancelsRest() {
@@ -669,5 +780,75 @@ final class SplitBolusRunnerTests: XCTestCase {
         r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
         r.tick(now: t0, environment: env(b, glucose: t0))
         XCTAssertTrue(SplitBolusBannerView.confirmationText(r.record!).message.contains("déjà transmis à la pompe"))
+    }
+}
+
+/// V103 : envoi expiré, état non écrit, fichier incohérent, borne qui ne glisse plus, part à venir donnée à Loop.
+final class SplitBolusSafetyV103Tests: XCTestCase {
+    private var dir: URL!
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("split-v103-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    private func runner() -> SplitBolusRunner { let r = SplitBolusRunner(directory: dir); r.limits = { (0.05, 25) }; return r }
+    private func env(at date: Date) -> SplitBolusEnvironment {
+        SplitBolusEnvironment(minForecastMgdl: { 120 }, glucoseDate: { date }, pumpReachable: { true }, send: { _, _, _ in }, log: { _, _ in })
+    }
+
+    func testExpiredSendCannotStartAnymore() throws {
+        let r = runner(); r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
+        r.observe(forecastMinMgdl: 120, glucoseDate: t0); r.tick(now: t0, environment: env(at: t0))
+        let id = try XCTUnwrap(r.record?.inFlightSendID)
+        XCTAssertNil(r.lastMomentRefusal(sendID: id, now: t0))
+        let late = t0.addingTimeInterval(6 * 60)
+        r.tick(now: late, environment: env(at: late))
+        XCTAssertFalse(r.markCallStarted(sendID: id), "déjà compté incertain : il ne part plus")
+        XCTAssertEqual(r.committedUnits, 2, accuracy: 1e-9)
+        XCTAssertTrue(r.markCallStarted(sendID: UUID()), "un bolus hors plan n'est pas concerné")
+    }
+
+    func testUnwrittenStateRefusesStartAndReservation() throws {
+        let r = runner(); r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
+        r.observe(forecastMinMgdl: 120, glucoseDate: t0); r.tick(now: t0, environment: env(at: t0))
+        let id = try XCTUnwrap(r.record?.inFlightSendID)
+        try FileManager.default.removeItem(at: dir)
+        XCTAssertNotNil(r.lastMomentRefusal(sendID: id, now: t0))
+        XCTAssertNil(r.record?.reservedAt)
+        let other = SplitBolusRunner(directory: dir.appendingPathComponent("absent")); other.limits = { (0.05, 25) }
+        XCTAssertNil(other.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)); XCTAssertNotNil(other.startRefusal)
+    }
+
+    func testInconsistentFileNeverCrashes() throws {
+        let r = runner(); r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
+        var record = try XCTUnwrap(r.record)
+        record.inFlightIndex = 9; record.inFlightSendID = UUID(); record.reservedAt = t0
+        try JSONEncoder().encode(record).write(to: dir.appendingPathComponent("split-bolus.json"))
+        let again = runner()
+        XCTAssertFalse(again.isActive)
+        XCTAssertEqual(again.committedUnits, 4, accuracy: 1e-9, "dans le doute, compté parti")
+    }
+
+    func testCatchUpDeadlineDoesNotSlideWithAddedSends() {
+        var plan = SplitBolusPlan(kind: .duo, totalUnits: 6, start: t0)
+        let deadline = plan.catchUpDeadline
+        plan.markSent(index: 0, at: t0)
+        let late = plan.sends[1].date.addingTimeInterval(20 * 60)
+        _ = plan.capSend(index: 1, maxUnits: 1, now: late)
+        XCTAssertEqual(plan.catchUpDeadline, deadline)
+        plan.sends.append(SplitSend(date: late, units: 1, status: .pending, sentAt: nil))
+        let after = deadline!.addingTimeInterval(1)
+        XCTAssertEqual(plan.decision(index: plan.sends.count - 1, now: after, pumpReachable: true, minForecastMgdl: 120, glucoseDate: after),
+                       .cancelRest(.catchUpExpired))
+    }
+
+    func testPlannedDosesAreGivenToLoopOnce() throws {
+        let r = runner(); r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
+        XCTAssertEqual(r.plannedDoses(now: t0).map(\.units), [2, 2])
+        r.observe(forecastMinMgdl: 120, glucoseDate: t0); r.tick(now: t0, environment: env(at: t0))
+        let id = try XCTUnwrap(r.record?.inFlightSendID)
+        XCTAssertNil(r.lastMomentRefusal(sendID: id, now: t0)); XCTAssertTrue(r.markCallStarted(sendID: id))
+        XCTAssertEqual(r.plannedDoses(now: t0).map(\.units), [2], "l'envoi transmis est déjà compté par Loop")
+        XCTAssertTrue(r.plannedDoses(now: t0.addingTimeInterval(3600)).allSatisfy { $0.date >= t0.addingTimeInterval(3600) })
     }
 }

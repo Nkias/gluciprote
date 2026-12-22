@@ -49,10 +49,62 @@ public struct SplitBolusRecord: Codable, Equatable, Sendable {
     public var lastPostponeWasPump: Bool?
     /// Borne de 30 min atteinte à cause de la pompe : bandeau et notification « Annuler tous les bolus » jusqu'à décision de conception.
     public var pumpNotResponding: Bool?
+    /// Repas en deux parts (V103) : si la part sûre ne part pas, tout le plan est annulé. Reportée sur le reste, elle ferait
+    /// partir la dose entière d'un coup sans Face ID. nil : bolus duo ou carré ordinaire, ou fichier d'avant la V103.
+    public var cancelsIfFirstUnsent: Bool?
+    /// Fin du plan (dernier envoi ou arrêt), pour la carte affichée 4 h. nil : en cours, ou fichier d'avant la V103.
+    public var endedAt: Date?
+    /// « Pas encore parti » déjà annoncé pour ce plan (V103) : une seule notification.
+    public var lateAnnounced: Bool?
+    /// Un envoi compté parti n'a jamais été confirmé par la pompe (V103) : la carte demande de vérifier.
+    public var unconfirmed: Bool?
+
+    /// Où en est un repas en deux parts, pour n'annoncer que ce qui est vrai.
+    public enum SafePartProgress: Equatable, Sendable {
+        case waiting
+        /// Part sûre confirmée par la pompe, reste encore prévu.
+        case firstSent
+        /// Rien n'est parti et plus rien ne partira.
+        case nothingSent
+        /// Envoi incertain ou plan terminé : déjà annoncé par le plan.
+        case over
+    }
+    public var safePartProgress: SafePartProgress {
+        guard let first = plan.sends.first, inFlightIndex != 0, first.status != .pending else { return .waiting }
+        guard first.status == .sent else { return .nothingSent }
+        return plan.isFinished ? .over : .firstSent
+    }
 
     public var isActive: Bool { inFlightIndex != nil || !plan.isFinished }
     /// Insuline planifiée non envoyée ; l'envoi en vol reste « en attente » tant que son résultat est inconnu.
     public var committedUnits: Double { plan.remainingPlannedUnits }
+}
+
+/// Plan lancé depuis l'écran Bolus d'un repas, fermé ensuite sans enregistrer les glucides (V103). Si CE repas revient, le plan
+/// compte comme sa dose, même terminé : la dose complète n'est jamais préremplie une seconde fois.
+public struct UnsavedMealPlan: Equatable, Sendable {
+    public static let lifetime: TimeInterval = 3 * 3600
+    public let recordID: UUID
+    public let units: Double
+    public let carbs: Double
+    public let date: Date
+
+    public init(recordID: UUID, units: Double, carbs: Double, date: Date) {
+        self.recordID = recordID; self.units = units; self.carbs = carbs; self.date = date
+    }
+
+    /// Unités parties ou encore prévues pour ce repas. nil : autre repas (glucides différents), trop ancien, ou rien n'est parti.
+    public func unitsForMeal(carbs: Double, record: SplitBolusRecord?, now: Date) -> Double? {
+        guard abs(carbs - self.carbs) < 0.5, abs(now.timeIntervalSince(date)) < Self.lifetime else { return nil }
+        // Plan remplacé depuis par un autre : son détail est perdu, la dose demandée est comptée entière.
+        guard let record, record.id == recordID else { return units }
+        let counted = record.plan.sentUnits + record.plan.remainingPlannedUnits
+        return counted > 0.001 ? counted : nil
+    }
+
+    public static func notice(units: Double) -> String {
+        "Ce repas a déjà un bolus en plusieurs envois : \(LoopActions.number(units)) U. Aucune dose n'est préremplie : une dose tapée ici s'ajouterait."
+    }
 }
 
 public struct SplitBolusEnvironment {
@@ -89,6 +141,8 @@ public final class SplitBolusRunner: @unchecked Sendable {
     private let fileURL: URL
     private let settingsURL: URL
     private var stored: SplitBolusRecord?
+    /// Heure notée à la fin d'un plan (essais).
+    var clock: () -> Date = { Date() }
     /// Branché par Loop : lance un premier passage tout de suite après le démarrage (Face ID déjà accordé).
     public var onStart: (() -> Void)?
     /// Branché par Loop : pas de la pompe et bolus maximal (nil : inconnu).
@@ -143,8 +197,18 @@ public final class SplitBolusRunner: @unchecked Sendable {
     public func markCallStarted(sendID: UUID) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if abandonLocked(sendID: sendID) != nil { return false }
+        // Envoi du plan qui n'est plus celui en vol (sans réponse depuis 5 min, annulé, remplacé) : il est déjà compté comme
+        // incertain ou effacé, il ne part plus (V103, tâche 19).
+        if issuedSendIDs.contains(sendID), stored?.inFlightSendID != sendID || stored?.reservedAt == nil { return false }
         callStarted.insert(sendID)
         return true
+    }
+    /// L'appel annoncé par `markCallStarted` n'a finalement pas eu lieu (annulation générale entre les deux) : rien n'est parti,
+    /// l'erreur rendue ensuite n'est pas incertaine (V103, tâche 20).
+    public func markCallNotMade(sendID: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        guard callStarted.remove(sendID) != nil else { return }
+        _ = abandonLocked(sendID: sendID)
     }
     /// Délai sans réponse après lequel un envoi réservé devient incertain (même délai que les restes de repas).
     public static let noReplyDelay: TimeInterval = 5 * 60
@@ -185,6 +249,7 @@ public final class SplitBolusRunner: @unchecked Sendable {
     }
 
     private static func addReserve(_ record: inout SplitBolusRecord, units: Double, since: Date) {
+        record.unconfirmed = true
         record.reserves = (record.reserves ?? []) + [UncertainReserve(units: units, since: since)]
     }
 
@@ -199,26 +264,86 @@ public final class SplitBolusRunner: @unchecked Sendable {
     /// (`startRefusal` donne la raison). Le total du plan ne dépasse jamais le bolus maximal.
     @discardableResult
     public func start(kind: SplitBolusKind, totalUnits: Double, durationMinutes: Int?, now: Date) -> SplitBolusRecord? {
+        start(totalUnits: totalUnits) {
+            SplitBolusPlan(kind: kind, totalUnits: totalUnits, durationMinutes: durationMinutes, start: now, settings: settings)
+        }
+    }
+
+    /// Repas : part sûre maintenant, reste 25 min plus tard, revérifié comme tout envoi du plan (V103).
+    @discardableResult
+    public func startSafePart(_ first: Double, rest: Double, now: Date) -> SplitBolusRecord? {
+        start(totalUnits: first + rest, cancelsIfFirstUnsent: true) {
+            SplitBolusPlan(firstUnits: first, restUnits: rest, delayMinutes: SafeMealPart.restDelayMinutes, start: now)
+        }
+    }
+
+    /// Raison qui interdirait de lancer ce total, dite AVANT de demander Face ID. nil : rien ne s'y oppose.
+    public func refusal(totalUnits: Double) -> String? {
         lock.lock(); defer { lock.unlock() }
-        startRefusal = nil
-        if stored?.isActive == true { startRefusal = "Un bolus duo ou carré est déjà en cours."; return nil }
+        return refusalLocked(totalUnits: totalUnits)
+    }
+
+    private func refusalLocked(totalUnits: Double) -> String? {
+        if stored?.isActive == true { return "Un bolus duo ou carré est déjà en cours." }
         let limit = limits?()
         let step = limit?.pumpStep ?? SplitBolusPlan.pumpStepUnits
         if step > SplitBolusPlan.pumpStepUnits + 1e-9 {
-            startRefusal = "Le pas de la pompe (\(step) U) n'est pas géré : rien n'est lancé."; return nil
+            return "Le pas de la pompe (\(LoopActions.number(step)) U) n'est pas géré : rien n'est lancé."
         }
         guard let maxBolus = limit?.maxBolus, maxBolus.isFinite, maxBolus > 0 else {
-            startRefusal = "Bolus maximal inconnu : rien n'est lancé."; return nil
+            return "Bolus maximal inconnu : rien n'est lancé."
         }
         if totalUnits > maxBolus + 1e-9 {
-            startRefusal = "Le total dépasse le bolus maximal (\(maxBolus) U) : rien n'est lancé."; return nil
+            return "Le total dépasse le bolus maximal (\(LoopActions.number(maxBolus)) U) : rien n'est lancé."
         }
-        let plan = SplitBolusPlan(kind: kind, totalUnits: totalUnits, durationMinutes: durationMinutes, start: now, settings: settings)
-        guard !plan.sends.isEmpty else { startRefusal = "Dose trop petite pour la pompe."; return nil }
-        var record = SplitBolusRecord(id: UUID(), plan: plan, inFlightIndex: nil, inFlightSendID: nil, note: nil, needsAlert: false)
-        record.reserves = stored?.reserves
+        return nil
+    }
+
+    /// Délai après lequel un premier envoi resté sans aucun essai est annoncé.
+    static let firstSendLateMark = "n'est pas encore parti"
+    public static let firstSendDelay: TimeInterval = 2 * 60
+    /// Branché par Loop : notification « pas encore parti ». Appelé hors verrou, sans passer par la file des propositions :
+    /// l'alerte part même si cette file est bloquée (constaté sur la version d'essai).
+    public var onFirstSendLate: ((String) -> Void)?
+
+    /// Premier envoi dû depuis 2 min et aucune insuline partie, tenté ou non : la phrase à annoncer, une seule fois, avec la
+    /// raison du report s'il y en a une. Rien n'est
+    /// annulé : l'envoi reste dû et repart selon les règles du plan.
+    public func takeFirstSendLate(planID: UUID, now: Date) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard var record = stored, record.id == planID, record.isActive, record.lateAnnounced != true, record.inFlightIndex == nil,
+              let first = record.plan.sends.first, !record.plan.sends.contains(where: { $0.status == .sent }),
+              now.timeIntervalSince(first.date) >= Self.firstSendDelay else { return nil }
+        let text = "\(record.plan.kind.titleLabel) : le premier envoi\(first.status == .pending ? " (\(LoopActions.number(first.units)) U)" : "") \(Self.firstSendLateMark). "
+            + (record.note.map { $0 + " " } ?? "")
+            + "Ne refais pas la dose : Loop réessaie. Ouvre Loop pour vérifier."
+        record.note = text
+        record.lateAnnounced = true
         stored = record
         persist()
+        return text
+    }
+
+    private func watchFirstSend(planID: UUID) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.firstSendDelay + 1) { [weak self] in
+            guard let self, let text = self.takeFirstSendLate(planID: planID, now: Date()) else { return }
+            self.onFirstSendLate?(text)
+        }
+    }
+
+    private func start(totalUnits: Double, cancelsIfFirstUnsent: Bool = false, makePlan: () -> SplitBolusPlan?) -> SplitBolusRecord? {
+        lock.lock(); defer { lock.unlock() }
+        startRefusal = refusalLocked(totalUnits: totalUnits)
+        if startRefusal != nil { return nil }
+        guard let plan = makePlan(), !plan.sends.isEmpty else { startRefusal = "Dose trop petite pour la pompe."; return nil }
+        var record = SplitBolusRecord(id: UUID(), plan: plan, inFlightIndex: nil, inFlightSendID: nil, note: nil, needsAlert: false)
+        record.reserves = stored?.reserves
+        if cancelsIfFirstUnsent { record.cancelsIfFirstUnsent = true }
+        let previous = stored
+        stored = record
+        // État non écrit : après une relance, le plan serait oublié. Rien n'est lancé (V103, D3).
+        guard persist() else { stored = previous; startRefusal = "L'état n'a pas pu être enregistré : rien n'est lancé."; return nil }
+        watchFirstSend(planID: record.id)
         return record
     }
 
@@ -250,6 +375,7 @@ public final class SplitBolusRunner: @unchecked Sendable {
     /// proposition en attente). Ne touche pas à la boucle. Renvoie vrai si un envoi déjà transmis peut encore se terminer.
     @discardableResult
     public func cancelEverything(now: Date) -> Bool {
+        BolusCancellation.shared.cancelAll()   // tout envoi décidé avant et pas encore remis à la pompe est abandonné
         let inFlight = cancel(now: now, reason: "Tous les bolus annulés par l'utilisateur.")
         lock.withLock {
             if stored?.pumpNotResponding == true { stored?.pumpNotResponding = nil; persist() }
@@ -280,6 +406,9 @@ public final class SplitBolusRunner: @unchecked Sendable {
     }
 
     /// Pour l'appelant qui ne sait pas si l'envoi vient du plan : nil si l'identifiant n'est pas un envoi du plan.
+    /// L'envoi appartient-il à un bolus duo ou carré ? (décision de l'utilisateur, valable dans tous les modes)
+    public func isPlanSend(sendID: UUID) -> Bool { lock.withLock { issuedSendIDs.contains(sendID) } }
+
     public func lastMomentRefusalIfPlanSend(sendID: UUID, now: Date) -> String? {
         guard lock.withLock({ issuedSendIDs.contains(sendID) }) else { return nil }
         return lastMomentRefusal(sendID: sendID, now: now)
@@ -316,9 +445,11 @@ public final class SplitBolusRunner: @unchecked Sendable {
                                      glucoseDate: observation?.glucoseDate)
         switch d {
         case .send, .skip(.notDue):
+            let before = record
             record.reservedAt = now   // réservation atomique : une annulation ultérieure ne peut plus l'arrêter
             stored = record
-            persist()
+            // Réservation non écrite : une relance oublierait l'envoi et le compterait 0. Il est refusé (V103, D3).
+            guard persist() else { stored = before; return "l'état n'a pas pu être enregistré." }
             return nil
         case .skip(let why):
             // Rien n'est parti : l'appelant répond « non parti » et l'envoi est rattrapé (resolve).
@@ -365,7 +496,10 @@ public final class SplitBolusRunner: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard var record = stored, record.isActive else { return }
         var left = record.plan.remainingPlannedUnits
-        if let i = record.inFlightIndex {
+        if let i = record.inFlightIndex, !record.plan.sends.indices.contains(i) {
+            // Fichier incohérent (V103, D8) : jamais de plantage au lancement ; tout le reste possible est compté parti.
+            if let r = record.reservedAt { Self.addReserve(&record, units: max(left, 0), since: r) }
+        } else if let i = record.inFlightIndex {
             left -= record.plan.sends[i].units
             if let r = record.reservedAt {
                 record.plan.sends[i].status = .sent
@@ -407,6 +541,17 @@ public final class SplitBolusRunner: @unchecked Sendable {
         activeBlockedReason = env.blockedReason
         guard var record = stored, record.isActive else { return }
         if let i = record.inFlightIndex {
+            guard record.plan.sends.indices.contains(i) else {
+                if let r = record.reservedAt { Self.addReserve(&record, units: record.plan.remainingPlannedUnits, since: r) }
+                record.inFlightIndex = nil; record.inFlightSendID = nil; record.reservedAt = nil; record.inFlightAt = nil
+                record.plan.cancelRest()
+                record.note = "\(record.plan.kind.titleLabel) : état illisible, le reste est annulé. Vérifie la pompe."
+                record.needsAlert = true
+                stored = record
+                persist()
+                env.log(record.note ?? "", true)
+                return
+            }
             // Sans réponse après 5 minutes : incertain, compté parti, reste annulé, jamais de rattrapage.
             if let at = record.inFlightAt ?? record.reservedAt, now.timeIntervalSince(at) > Self.noReplyDelay {
                 if let r = record.reservedAt {
@@ -504,11 +649,13 @@ public final class SplitBolusRunner: @unchecked Sendable {
         var result = result
         if callStarted.remove(sendID) != nil, result == .notSent { result = .uncertain }
         defer { pumpNotSent.remove(sendID) }
-        guard var record = stored, record.inFlightSendID == sendID, let index = record.inFlightIndex else {
+        guard var record = stored, record.inFlightSendID == sendID, let index = record.inFlightIndex,
+              record.plan.sends.indices.contains(index) else {
             if issuedSendIDs.contains(sendID) { env.log("Réponse tardive d'un envoi déjà résolu ou expiré, ignorée.", false) }
             return
         }
         let reserveSince = record.reservedAt ?? record.inFlightAt ?? now
+        let cancelled = record.cancelAfterReservation == true
         record.inFlightAt = nil
         record.cancelAfterReservation = nil
         record.inFlightIndex = nil
@@ -522,7 +669,13 @@ public final class SplitBolusRunner: @unchecked Sendable {
         switch result {
         case .delivered:
             markGone()
+            if record.note?.contains(Self.firstSendLateMark) == true { record.note = nil }
             env.log("Envoi \(index + 1) livré : \(units) U.", false)
+        case .notSent where cancelled:
+            // Annulé pendant l'envoi et rien n'est parti : jamais de rattrapage.
+            record.plan.sends[index].status = .cancelled
+            record.note = "Annulé avant l'envoi : rien n'est parti."
+            env.log(record.note ?? "", false)
         case .notSent:
             // Rien n'est parti : rattrapé sur l'envoi suivant (ou renvoyé au prochain passage s'il était le dernier).
             let text = Self.postponeText(&record, index: index, why: "non parti", pump: pumpNotSent.contains(sendID))
@@ -540,13 +693,47 @@ public final class SplitBolusRunner: @unchecked Sendable {
         persist()
     }
 
-    private func persist() {
-        guard let stored else { return }
-        if let data = try? JSONEncoder().encode(stored) { try? data.write(to: fileURL, options: .atomic) }
+    /// Faux : l'état n'est pas sur le disque. Les appelants qui réservent une dose refusent alors l'envoi.
+    @discardableResult
+    private func persist() -> Bool {
+        if let record = stored, !record.isActive, record.endedAt == nil { stored?.endedAt = clock() }
+        guard let stored else { return true }
+        do {
+            try JSONEncoder().encode(stored).write(to: fileURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Écran Bolus ouvert pendant un plan (V103) : aucune dose préremplie, et ce qui reste à partir est dit. nil : pas de plan.
+    public var bolusScreenNotice: String? {
+        guard let record, record.isActive else { return nil }
+        return "\(record.plan.kind.titleLabel) en cours : \(LoopActions.number(record.committedUnits)) U restent à envoyer. "
+            + "Aucune dose n'est préremplie : une dose tapée ici s'ajouterait à ce plan."
+    }
+
+    /// Envois prévus et pas encore partis, avec leur date (jamais avant `now`), pour que la prévision de Loop les compte
+    /// (V103, tâche 18). L'envoi transmis à la pompe n'y est plus : Loop le compte déjà comme bolus demandé.
+    public func plannedDoses(now: Date) -> [(date: Date, units: Double)] {
+        lock.lock(); defer { lock.unlock() }
+        guard let record = stored, record.isActive else { return [] }
+        return record.plan.sends.enumerated().compactMap { index, send in
+            guard send.status == .pending, send.units > 0 else { return nil }
+            if index == record.inFlightIndex, let id = record.inFlightSendID, callStarted.contains(id) { return nil }
+            return (max(send.date, now), send.units)
+        }
     }
 
     /// Reporte l'envoi `index` (rattrapage) et renvoie la phrase à noter et à journaliser.
     static func postponeText(_ record: inout SplitBolusRecord, index i: Int, why: String, pump: Bool) -> String {
+        if record.cancelsIfFirstUnsent == true, !record.plan.sends.contains(where: { $0.status == .sent }) {
+            record.plan.cancelRest()
+            record.needsAlert = true
+            let text = "la première part n'est pas partie (\(why)). Les deux parts du repas sont annulées."
+            record.note = text
+            return text
+        }
         record.lastPostponeWasPump = pump
         let moved = record.plan.postpone(index: i)
         let text = moved ? "Envoi \(i + 1) reporté sur le suivant : \(why)."

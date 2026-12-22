@@ -183,7 +183,9 @@ public enum BolusProposals {
             return .noLongerNeeded("Dose incohérente")
         }
         guard let latest, latest.date > proposal.date, !latest.reconstructed else { return .give(proposal.units) }
-        let locks = blocking(latest.locks, for: proposal.kind).filter { !(proposal.overriddenLocks ?? []).contains($0) }
+        // Repas saisi par l'utilisateur : la nuit ne retire pas la proposition (point 60), en semi-fermée aussi.
+        let ignored = Set(proposal.overriddenLocks ?? []).union(UserDoseGate.nightIgnored(origin: proposal.origin))
+        let locks = blocking(latest.locks, for: proposal.kind).filter { !ignored.contains($0) }
         if !locks.isEmpty {
             return .noLongerNeeded("Verrous apparus depuis : " + locks.map(\.label).joined(separator: ", "))
         }

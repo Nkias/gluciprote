@@ -30,6 +30,8 @@ extension Store {
 
     /// Relit le fichier si l'autre app l'a modifié depuis notre dernier passage.
     func reloadIfChanged() {
+        // Fichier illisible au lancement : `save` le réunit avec la mémoire au lieu de la remplacer.
+        if unreadFile { return save() }
         guard let date = Self.fileDate, date > lastSync ?? .distantPast,
               let snapshot = Self.loadSnapshot()
         else { return }
@@ -42,29 +44,34 @@ extension Store {
     func apply(_ snapshot: Snapshot) {
         isReloading = true
         defer { isReloading = false }
-        foods = DefaultFoods.corrected(snapshot.foods)
-        meals = snapshot.meals
-        settings = snapshot.settings
-        templates = snapshot.templates
+        // Seules les données qui changent sont affectées : chaque affectation relance écrans et tâches.
+        update(\.foods, DefaultFoods.corrected(snapshot.foods))
+        update(\.meals, snapshot.meals)
+        update(\.settings, snapshot.settings)
+        update(\.templates, snapshot.templates)
         // Brouillons supprimés ou validés ici, encore dans le fichier : écartés (`DraftDeletions`).
         let deletedDrafts = DraftDeletions.ids
-        drafts = snapshot.drafts.filter { !deletedDrafts.contains($0.id) }
-        mealModels = snapshot.mealModels.filter { !deletedDrafts.contains($0.id) }
-        glucoseReadings = snapshot.resolvedReadings
-        basalOverrides = snapshot.basalOverrides
-        lipidResults = snapshot.lipidResults
-        penBasals = snapshot.penBasals
+        update(\.drafts, snapshot.drafts.filter { !deletedDrafts.contains($0.id) })
+        update(\.mealModels, snapshot.mealModels.filter { !deletedDrafts.contains($0.id) })
+        update(\.glucoseReadings, snapshot.resolvedReadings.sortedByDate)
+        update(\.basalOverrides, snapshot.basalOverrides)
+        update(\.lipidResults, snapshot.lipidResults)
+        update(\.penBasals, snapshot.penBasals)
         // Pesées supprimées ici, encore dans un fichier écrit avant : écartées (`WeightDeletions`).
         let deleted = WeightDeletions.ids
-        weights = snapshot.weights.filter { !deleted.contains($0.id) }
+        update(\.weights, snapshot.weights.filter { !deleted.contains($0.id) })
         // Prévisions supprimées ici, encore dans le fichier : écartées de même (`ForecastDeletions`).
         let deletedForecasts = ForecastDeletions.ids
-        forecastJournal = snapshot.forecastJournal.filter { !deletedForecasts.contains($0.id) }
-        sleepNights = snapshot.sleepNights
+        update(\.forecastJournal, snapshot.forecastJournal.filter { !deletedForecasts.contains($0.id) })
+        update(\.sleepNights, snapshot.sleepNights)
         // Le poids des réglages suit la dernière pesée, même si le fichier a des réglages en retard.
         if let latest = WeightTrend.latest(weights), latest.kg != settings.weightKg {
             settings.weightKg = latest.kg
         }
+    }
+
+    private func update<Value: Equatable>(_ path: ReferenceWritableKeyPath<Store, Value>, _ value: Value) {
+        if self[keyPath: path] != value { self[keyPath: path] = value }
     }
 
     /// Une seule fois par app : réunit ses données propres avec le fichier partagé. Les réglages
@@ -72,16 +79,17 @@ extension Store {
     /// Le fichier propre n'est plus utilisé mais reste en place : une version sans espace partagé
     /// (Swift Playgrounds) le retrouve tel qu'il était.
     static func prepareSharedFile() {
-        let flag = "store.shared.merged.2"
+        let flag = StorageKeys.sharedFileMerged
         let manager = FileManager.default
         guard let shared = sharedURL, !UserDefaults.standard.bool(forKey: flag) else { return }
         try? manager.createDirectory(at: shared.deletingLastPathComponent(), withIntermediateDirectories: true)
-        defer { UserDefaults.standard.set(true, forKey: flag) }
+        // Repère posé seulement après la réussite : un échec est retenté au lancement suivant.
+        func done() { UserDefaults.standard.set(true, forKey: flag) }
 
         let local = localURL
-        guard manager.fileExists(atPath: local.path) else { return }
+        guard manager.fileExists(atPath: local.path) else { return done() }
         if !manager.fileExists(atPath: shared.path) {
-            try? manager.copyItem(at: local, to: shared)
+            if (try? manager.copyItem(at: local, to: shared)) != nil { done() }
         } else {
             let decoder = JSONDecoder()
             guard let mine = (try? Data(contentsOf: local)).flatMap({ try? decoder.decode(Snapshot.self, from: $0) }) else { return }
@@ -89,13 +97,13 @@ extension Store {
             let before = shared.deletingPathExtension().appendingPathExtension("avant-fusion.json")
             try? manager.removeItem(at: before)
             try? manager.copyItem(at: shared, to: before)
-            let theirs = (try? Data(contentsOf: shared)).flatMap { try? decoder.decode(Snapshot.self, from: $0) }
+            // Fichier partagé illisible : jamais remplacé par le nôtre.
+            guard let theirs = (try? Data(contentsOf: shared)).flatMap({ try? decoder.decode(Snapshot.self, from: $0) }) else { return }
             let deleted = LoopMealLog.deletedMeals
-            let merged = theirs.map {
-                isStandaloneApp ? Snapshot.merged(mine, $0, deletedMeals: deleted) : Snapshot.merged($0, mine, deletedMeals: deleted)
-            } ?? mine
-            guard let data = try? JSONEncoder().encode(merged) else { return }
-            try? data.write(to: shared, options: .atomic)
+            let merged = isStandaloneApp ? Snapshot.merged(mine, theirs, deletedMeals: deleted)
+                : Snapshot.merged(theirs, mine, deletedMeals: deleted)
+            guard let data = try? JSONEncoder().encode(merged), (try? data.write(to: shared, options: .atomic)) != nil else { return }
+            done()
         }
     }
 }
@@ -117,10 +125,22 @@ extension Store.Snapshot {
 
         // Même repas : même identifiant (restauré d'une même sauvegarde), ou saisi deux fois
         // (à 5 min près, mêmes glucides).
+        let mealIDs = Set(primary.meals.map(\.id))
+        let byDate = primary.meals.sorted { $0.date < $1.date }
         let addedMeals = secondary.meals.filter { meal in
-            !deletedMeals.contains(meal.id) && !primary.meals.contains {
-                $0.id == meal.id || (abs($0.date.timeIntervalSince(meal.date)) < 5 * 60 && abs($0.carbs - meal.carbs) < 0.5)
+            guard !deletedMeals.contains(meal.id), !mealIDs.contains(meal.id) else { return false }
+            // Dichotomie : seuls les repas à moins de 5 min sont comparés.
+            let from = meal.date.addingTimeInterval(-5 * 60), to = meal.date.addingTimeInterval(5 * 60)
+            var low = 0, high = byDate.count
+            while low < high {
+                let middle = (low + high) / 2
+                if byDate[middle].date <= from { low = middle + 1 } else { high = middle }
             }
+            while low < byDate.count, byDate[low].date < to {
+                if abs(byDate[low].carbs - meal.carbs) < 0.5 { return false }
+                low += 1
+            }
+            return true
         }
 
         let addedTemplates = secondary.templates
@@ -168,21 +188,27 @@ extension Store.Snapshot {
         let knownReadings = Set(primaryReadings.map(key))
         let addedReadings = secondary.resolvedReadings.filter { !knownReadings.contains(key($0)) }
 
+        let overrideIDs = Set(primary.basalOverrides.map(\.id))
+        let overridesByStart = Dictionary(grouping: primary.basalOverrides, by: \.start)
         let addedOverrides = secondary.basalOverrides.filter { override in
-            !primary.basalOverrides.contains { $0.id == override.id || ($0.start == override.start && $0.kind == override.kind) }
+            !overrideIDs.contains(override.id) && overridesByStart[override.start]?.contains { $0.kind == override.kind } != true
         }
-        let addedPens = secondary.penBasals.filter { pen in
-            !primary.penBasals.contains { $0.id == pen.id }
-        }
+        let penIDs = Set(primary.penBasals.map(\.id))
+        let addedPens = secondary.penBasals.filter { !penIDs.contains($0.id) }
+        // Même jour : un seul appel au calendrier par élément.
+        let calendar = Calendar.current
+        let lipidIDs = Set(primary.lipidResults.map(\.id))
+        let lipidDays = Set(primary.lipidResults.map { calendar.startOfDay(for: $0.date) })
         let addedLipids = secondary.lipidResults.filter { result in
-            !primary.lipidResults.contains { $0.id == result.id || Calendar.current.isDate($0.date, inSameDayAs: result.date) }
+            !lipidIDs.contains(result.id) && !lipidDays.contains(calendar.startOfDay(for: result.date))
         }
         // Une pesée par jour au plus.
         let primaryWeights = primary.weights.filter { !deletedWeights.contains($0.id) }
+        let weightIDs = Set(primaryWeights.map(\.id))
+        let weightDays = Set(primaryWeights.map { calendar.startOfDay(for: $0.date) })
         let addedWeights = secondary.weights.filter { entry in
-            !deletedWeights.contains(entry.id) && !primaryWeights.contains {
-                $0.id == entry.id || Calendar.current.isDate($0.date, inSameDayAs: entry.date)
-            }
+            !deletedWeights.contains(entry.id) && !weightIDs.contains(entry.id)
+                && !weightDays.contains(calendar.startOfDay(for: entry.date))
         }
 
         return Self(
@@ -218,7 +244,7 @@ enum WeightDeletions {
     /// Bien plus long que les 5 min entre deux écritures de Loop : un fichier ou une app restée en arrière-plan.
     static let retention: TimeInterval = 90 * 86_400
 
-    private static let key = "glucoprot.weights.deleted"
+    private static let key = StorageKeys.deletedWeights
     private static let suiteName = Store.appGroup
 
     /// Identifiant → date de suppression.

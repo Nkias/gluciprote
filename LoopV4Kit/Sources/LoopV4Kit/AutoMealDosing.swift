@@ -75,6 +75,15 @@ public struct AutoMealEpisode: Codable, Equatable, Sendable, Identifiable {
     public var startInsulinOnBoard: Double?
     /// Point 59 : somme des glucides des vraies saisies reprises par l'épisode ; nil : aucune (ou valeur inconnue).
     public var enteredCarbsSum: Double?
+    /// repas déjà saisis avant la reprise par « Je mange » (dates et identifiants). Leurs glucides sont relus
+    /// dans Loop au calcul (`AutoMealDosing.carriedCarbs`) : supprimés ou modifiés, ils sont suivis.
+    public var carriedMealDates: [Date]?
+    public var carriedMealKeys: [String]?
+    /// Glycémie du vrai début du repas repris, base du point 59 ; `baselineGlucose` reste le repère de la montée.
+    public var entryStartGlucose: Double?
+    /// épisode « Je mange » clos « dose complète » puis rouvert pour reprendre la vraie saisie (heure de la
+    /// réouverture). nil : jamais rouvert.
+    public var reopenedForEntryAt: Date?
 
     public init(id: UUID = UUID(), moment: MealMoment, mealTime: Date, start: Date, estimatedUnits: Double,
                 baselineGlucose: Double) {
@@ -124,6 +133,37 @@ public enum AutoMealDosing {
         meal.id ?? String(meal.date.timeIntervalSince1970)
     }
 
+    /// Glucides saisis avant la reprise par « Je mange », encore présents dans Loop : le total du repas les couvre aussi.
+    public static func carriedCarbs(_ episode: AutoMealEpisode, meals: [MealRecord]) -> Double {
+        meals.filter { isCarried($0, by: episode) && $0.carbs.isFinite && $0.carbs > 0 }.reduce(0) { $0 + $1.carbs }
+    }
+
+    /// Somme des vraies saisies de l'épisode après la reprise du repas `revised.enteredMealID`, relue dans les repas de Loop :
+    /// chaque repas compte une seule fois, quel que soit l'ordre entre la boucle et `incorporateEnteredMeal`.
+    public static func enteredSum(_ revised: AutoMealEpisode, meals: [MealRecord]) -> Double? {
+        let ids = Set((revised.enteredCarbIDs ?? []).map { $0.uuidString.lowercased() })
+        let dates = Set(revised.enteredMealDates ?? [])
+        let sum = meals.filter { meal in
+            !isCarried(meal, by: revised) && meal.carbs.isFinite && meal.carbs > 0
+                && (enteredKey(meal) == revised.enteredMealID || dates.contains(meal.date)
+                    || meal.id.map { ids.contains($0.lowercased()) } == true)
+        }.reduce(0) { $0 + $1.carbs }
+        return sum > 0 ? sum : revised.enteredCarbs
+    }
+
+    /// Glucides de l'épisode après l'intégration d'une saisie ; déjà reprise par une boucle : pas ajoutée une seconde fois.
+    public static func enteredSum(_ episode: AutoMealEpisode, adding carbs: Double, carbEntryID: UUID, mealDate: Date) -> Double {
+        let known = episode.enteredCarbsSum ?? 0
+        let taken = episode.enteredMealID.map {
+            $0.lowercased() == carbEntryID.uuidString.lowercased() || $0 == String(mealDate.timeIntervalSince1970)
+        } ?? false
+        return taken && known > 0 ? known : known + carbs
+    }
+
+    static func isCarried(_ meal: MealRecord, by episode: AutoMealEpisode) -> Bool {
+        (episode.carriedMealDates ?? []).contains(meal.date) || (episode.carriedMealKeys ?? []).contains(enteredKey(meal))
+    }
+
     /// v98 : la saisie détaillée reprend l'épisode (total = glucides ÷ ratio, borné par `AutoMealCeiling.cap(maxBolus:)` ; l'excédent va dans `surplusUnits`, jamais envoyé seul).
     /// Bolus maximum illisible : refus (`.none`, rien de plus n'est envoyé).
     /// Repas retenu : le plus récent daté après `start − 60 s`, hors celui de l'annonce « Je mange ». Un repas modifié
@@ -136,7 +176,7 @@ public enum AutoMealDosing {
         let warn = minimumForecast.map { $0 < 70 } ?? true
         let candidate = meals
             .filter { $0.date <= now.addingTimeInterval(60) && $0.date > episode.start.addingTimeInterval(-60)
-                && !AnnouncedMeal.ignoresMeal($0.date, episode: episode) }
+                && !AnnouncedMeal.ignoresMeal($0.date, episode: episode) && !isCarried($0, by: episode) }
             .max { $0.date < $1.date }
         guard let meal = candidate else {
             if let known = episode.enteredMealID, !meals.contains(where: { enteredKey($0) == known }) {
@@ -149,10 +189,12 @@ public enum AutoMealDosing {
         if episode.enteredMealID == key, let known = episode.enteredCarbs, abs(known - meal.carbs) < 0.001 { return .none }
         // Point 59 : avec les réglages (`pricing`), le total passe par `EnteredMealRemainderPolicy` (correction et insuline
         // active du début de l'épisode). Sans eux (anciens appels), glucides ÷ ratio comme avant.
-        var total = meal.carbs / carbRatio
+        let carbs = meal.carbs + carriedCarbs(episode, meals: meals)
+        var total = carbs / carbRatio
         if let pricing {
             let result = EnteredMealRemainderPolicy.compute(
-                carbs: meal.carbs, carbRatio: carbRatio, startGlucose: episode.baselineGlucose, target: pricing.target,
+                carbs: carbs, carbRatio: carbRatio, startGlucose: episode.entryStartGlucose ?? episode.baselineGlucose,
+                target: pricing.target,
                 sensitivity: pricing.sensitivity, startInsulinOnBoard: episode.startInsulinOnBoard,
                 currentInsulinOnBoard: pricing.currentInsulinOnBoard, alreadySent: episode.sentUnits,
                 forecastMinimum: nil, maxBolus: maxBolus)
@@ -168,6 +210,52 @@ public enum AutoMealDosing {
         revised.enteredMealID = key
         revised.enteredCarbs = meal.carbs
         return .retarget(revised)
+    }
+
+    /// un « Je mange » dont toute la dose part d'un coup (repas habituel) se clôt « dose
+    /// complète » dès la boucle suivante. La vraie saisie faite ensuite ne pouvait plus reprendre l'épisode (règle
+    /// précédente) : ses glucides s'ajoutaient à l'estimation de l'annonce (repas compté deux fois) et une dose de second
+    /// repas était proposée. Pendant 3 h après le départ (décision de conception), la première vraie saisie
+    /// rouvre l'épisode pour qu'elle remplace l'estimation et que le déjà parti soit déduit.
+    public static let entryReopenWindow: TimeInterval = 3 * 3600
+    /// Épisode rouvert sans saisie reprise dans ce délai : il se clôt à nouveau, sans nouvelle notification.
+    public static let entryReopenHold: TimeInterval = 5 * 60
+
+    /// L'épisode clos peut-il être rouvert par une vraie saisie ? Seulement « Je mange », clos « dose complète » ou coupé
+    /// par la nuit, avec son estimation de glucides encore dans Loop, aucune saisie reprise, moins de 3 h après le départ.
+    /// La nuit aussi (décision de conception) : une saisie est une décision de l'utilisateur (point 60), et la refuser ajoutait
+    /// ses glucides à l'estimation. Rouvrir n'envoie rien ; les parts automatiques restent bloquées la nuit (`next`).
+    public static func reopensForEntry(_ episode: AutoMealEpisode, now: Date, timeZone: TimeZone = .current) -> Bool {
+        let cutByNight = episode.endReason == .windowOver
+            && episode.ended.map { NightWindow.contains($0, timeZone: timeZone) } == true
+        guard !episode.isActive, episode.endReason == .complete || cutByNight, episode.announcedType != nil, episode.offMeal != true,
+              episode.carbEntryID != nil, (episode.enteredCarbIDs ?? []).isEmpty, episode.enteredMealID == nil else {
+            return false
+        }
+        let elapsed = now.timeIntervalSince(episode.start)
+        return elapsed >= 0 && elapsed < entryReopenWindow
+    }
+
+    /// Épisode rouvert pour la saisie : actif à nouveau, rien d'autre ne change (déjà parti, estimation, verrous).
+    public static func reopenedForEntry(_ episode: AutoMealEpisode, now: Date) -> AutoMealEpisode {
+        var result = episode
+        result.ended = nil
+        result.endReason = nil
+        result.reopenedForEntryAt = now
+        return result
+    }
+
+    /// Rouvert, aucune saisie encore reprise, depuis moins de 5 min : l'épisode attend la saisie.
+    public static func isHoldingForEntry(_ episode: AutoMealEpisode, now: Date) -> Bool {
+        guard let at = episode.reopenedForEntryAt, (episode.enteredCarbIDs ?? []).isEmpty, episode.enteredMealID == nil
+        else { return false }
+        return now >= at && now.timeIntervalSince(at) < entryReopenHold
+    }
+
+    /// Clôture d'un épisode rouvert dont la saisie n'a pas été reprise : silencieuse (la notification « bolus complet »
+    /// a déjà été donnée la première fois).
+    public static func closesSilentlyAfterReopen(_ episode: AutoMealEpisode) -> Bool {
+        episode.reopenedForEntryAt != nil && (episode.enteredCarbIDs ?? []).isEmpty && episode.enteredMealID == nil
     }
 
     /// R8a, 06/12/2026 : saisie cumulative de l'épisode, dose totale avant déduction du déjà envoyé.
@@ -341,6 +429,8 @@ public enum AutoMealDosing {
     public static func next(_ episode: AutoMealEpisode, glucose: [GlucosePoint], now: Date,
                             timeZone: TimeZone = .current) -> Step {
         guard episode.isActive else { return .wait }
+        // Rouvert pour une saisie : l'épisode attend la reprise au lieu de se clore à nouveau aussitôt.
+        if isHoldingForEntry(episode, now: now) { return .wait }
         if episode.remainingUnits < CorrectionPolicy.pumpStep { return .end(.complete) }
         let elapsed = now.timeIntervalSince(episode.lastEntryAt ?? episode.start)
         // Sans saisie : fenêtre historique, au plus 3 h. Avec saisie : 2 h depuis la dernière saisie.

@@ -213,6 +213,100 @@ final class AutoMealDosingTests: XCTestCase {
         XCTAssertEqual(AutoMealDosing.next(announced(.apero, start: start), glucose: high, now: start.addingTimeInterval(120 * 60)),
                        .end(.windowOver))
     }
+
+    // MARK: Réouverture pour la saisie
+
+    /// « Je mange » repas habituel dont toute la dose est partie d'un coup, clos « dose complète ».
+    private func completedAnnounced(start: Date) -> AutoMealEpisode {
+        var e = episode(start: start, estimate: 5.15)
+        e.sentUnits = 5.15
+        e.parts = 1
+        e.announcedType = .usual
+        e.carbEntryID = UUID()
+        e.ended = start.addingTimeInterval(30)
+        e.endReason = .complete
+        return e
+    }
+
+    func testCompletedAnnouncedMealReopensForEntryWithinThreeHours() {
+        let start = date(12)
+        let e = completedAnnounced(start: start)
+        XCTAssertTrue(AutoMealDosing.reopensForEntry(e, now: start.addingTimeInterval(19 * 60), timeZone: paris))
+        XCTAssertTrue(AutoMealDosing.reopensForEntry(e, now: start.addingTimeInterval(2 * 3600 + 59 * 60), timeZone: paris))
+        XCTAssertFalse(AutoMealDosing.reopensForEntry(e, now: start.addingTimeInterval(3 * 3600), timeZone: paris))
+        XCTAssertFalse(AutoMealDosing.reopensForEntry(e, now: start.addingTimeInterval(-60), timeZone: paris))
+    }
+
+    func testReopenRefusedOutsideItsCase() {
+        let start = date(12)
+        let now = start.addingTimeInterval(20 * 60)
+        var other = completedAnnounced(start: start)
+        other.endReason = .userStopped
+        XCTAssertFalse(AutoMealDosing.reopensForEntry(other, now: now, timeZone: paris))
+        var automatic = completedAnnounced(start: start)
+        automatic.announcedType = nil
+        XCTAssertFalse(AutoMealDosing.reopensForEntry(automatic, now: now, timeZone: paris))
+        var noEstimate = completedAnnounced(start: start)
+        noEstimate.carbEntryID = nil
+        XCTAssertFalse(AutoMealDosing.reopensForEntry(noEstimate, now: now, timeZone: paris))
+        var alreadyTaken = completedAnnounced(start: start)
+        alreadyTaken.enteredCarbIDs = [UUID()]
+        XCTAssertFalse(AutoMealDosing.reopensForEntry(alreadyTaken, now: now, timeZone: paris))
+        var offMeal = completedAnnounced(start: start)
+        offMeal.offMeal = true
+        XCTAssertFalse(AutoMealDosing.reopensForEntry(offMeal, now: now, timeZone: paris))
+        var active = completedAnnounced(start: start)
+        active.ended = nil
+        active.endReason = nil
+        XCTAssertFalse(AutoMealDosing.reopensForEntry(active, now: now, timeZone: paris))
+        // La nuit aussi (décision de conception) : une saisie est une décision de l'utilisateur.
+        var night = completedAnnounced(start: date(0, 10))
+        XCTAssertTrue(AutoMealDosing.reopensForEntry(night, now: date(0, 30), timeZone: paris))
+        // Repas coupé par la nuit : repris. Fenêtre de 2 h écoulée en plein jour : inchangé, non.
+        night.endReason = .windowOver
+        night.ended = date(0, 10)
+        XCTAssertTrue(AutoMealDosing.reopensForEntry(night, now: date(0, 30), timeZone: paris))
+        night.ended = date(12)
+        XCTAssertFalse(AutoMealDosing.reopensForEntry(night, now: date(0, 30), timeZone: paris))
+        // Rouvert la nuit avec un reste : il attend la saisie, aucune part ne part ; ensuite il se clôt.
+        night.ended = date(0, 10)
+        night.estimatedUnits = night.sentUnits + 3
+        let reopened = AutoMealDosing.reopenedForEntry(night, now: date(0, 30))
+        XCTAssertEqual(AutoMealDosing.next(reopened, glucose: [], now: date(0, 31), timeZone: paris), .wait)
+        XCTAssertEqual(AutoMealDosing.next(reopened, glucose: [], now: date(0, 36), timeZone: paris), .end(.windowOver))
+    }
+
+    func testReopenedEpisodeWaitsForEntryThenClosesSilently() {
+        let start = date(6, 32)
+        let reopenedAt = date(6, 51)
+        let e = AutoMealDosing.reopenedForEntry(completedAnnounced(start: start), now: reopenedAt)
+        XCTAssertTrue(e.isActive)
+        XCTAssertNil(e.endReason)
+        XCTAssertEqual(e.sentUnits, 5.15)
+        XCTAssertEqual(e.reopenedForEntryAt, reopenedAt)
+        let flat = series(from: start, values: Array(repeating: 120, count: 10))
+        XCTAssertEqual(AutoMealDosing.next(e, glucose: flat, now: reopenedAt.addingTimeInterval(60), timeZone: paris), .wait)
+        XCTAssertEqual(AutoMealDosing.next(e, glucose: flat, now: reopenedAt.addingTimeInterval(5 * 60), timeZone: paris),
+                       .end(.complete))
+        XCTAssertTrue(AutoMealDosing.closesSilentlyAfterReopen(e))
+        // Saisie reprise : plus d'attente, plus de clôture silencieuse.
+        var taken = e
+        taken.enteredCarbIDs = [UUID()]
+        XCTAssertFalse(AutoMealDosing.isHoldingForEntry(taken, now: reopenedAt.addingTimeInterval(60)))
+        XCTAssertFalse(AutoMealDosing.closesSilentlyAfterReopen(taken))
+        // Jamais rouvert : comportement inchangé.
+        var plain = completedAnnounced(start: start)
+        plain.ended = nil
+        plain.endReason = nil
+        XCTAssertEqual(AutoMealDosing.next(plain, glucose: flat, now: start.addingTimeInterval(60), timeZone: paris), .end(.complete))
+        XCTAssertFalse(AutoMealDosing.closesSilentlyAfterReopen(plain))
+    }
+
+    func testReopenedFieldSurvivesCodable() throws {
+        let e = AutoMealDosing.reopenedForEntry(completedAnnounced(start: date(12)), now: date(12, 20))
+        let read = try JSONDecoder().decode(AutoMealEpisode.self, from: JSONEncoder().encode(e))
+        XCTAssertEqual(read, e)
+    }
 }
 
 /// Reprise du repas automatique par « Je mange » (05/12/2026).
@@ -414,12 +508,21 @@ final class AnnouncedTakeoverTests: XCTestCase {
         XCTAssertEqual(r.sentUnits, 2, accuracy: 1e-9)
         XCTAssertEqual(r.remainingUnits, 4, accuracy: 1e-9)
         // Saisie la nuit : avis, comme avec une dose.
-        XCTAssertEqual(takeOver(sentFirst: 0, now: date(2)), .nightNotice)
+        XCTAssertNotNil(keptAtNight(takeOver(sentFirst: 0, now: date(2))))
     }
 
-    func testNightStartsNothing() {
-        XCTAssertEqual(takeOver(now: date(2)), .nightNotice)
-        XCTAssertEqual(takeOver(now: date(5, 59)), .nightNotice)
+    private func keptAtNight(_ decision: AnnouncedTakeover) -> AutoMealEpisode? {
+        if case .nightNotice(let episode) = decision { return episode }
+        return nil
+    }
+
+    func testNightSendsNothingButKeepsTheMealForAnEntry() {
+        for now in [date(2), date(5, 59)] {
+            let kept = keptAtNight(takeOver(now: now))
+            XCTAssertEqual(kept?.isActive, false)   // clos : aucune suite automatique
+            XCTAssertEqual(kept?.endReason, .windowOver)
+            XCTAssertNotNil(kept?.announcedType)
+        }
         // Écran annulé la nuit : rien, pas même l'avis.
         XCTAssertTrue(isNothing(takeOver(sentFirst: 0, carbsSaved: false, now: date(2))))
         XCTAssertNotNil(started(takeOver(now: date(6))))

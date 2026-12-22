@@ -206,6 +206,9 @@ enum HealthReviewBuilder {
 
     static func review(current: DateInterval, previous: DateInterval, label: String, bucket: Calendar.Component,
                        inputs: ReviewInputs, now: Date, calendar: Calendar = .current) -> HealthReviewResult {
+        // Périodes de capteur suspect exclues, comme dans les autres statistiques.
+        var inputs = inputs
+        inputs.readings = inputs.settings.trustedReadings(inputs.readings)
         let reviews: [ConstantReview] = visibleConstants(inputs: inputs, now: now, calendar: calendar).map { c in
             let latest = summary(c, in: current, inputs: inputs, calendar: calendar)
             let before = summary(c, in: previous, inputs: inputs, calendar: calendar)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Glucides d'un repas saisi avec dose hors épisode : retenus pendant le délai de 20 s, envoyés une seule fois après l'admission.
+/// Glucides d'un repas saisi avec dose hors épisode : retenus pendant le délai de 12 s, envoyés une seule fois après l'admission.
 /// Règle : jamais d'insuline ici, la pompe fait foi ; seuls les glucides passent (bolus 0).
 enum EnteredMealCarbs {
     /// Inscrit le repas dans `LoopMealLog` : la reprise des repas ne l'envoie plus tant qu'il y reste.

@@ -36,6 +36,10 @@ struct DashboardSummarySection: View {
             LabeledContent("Repas saisis", value: "\(summary.mealCount)")
         } header: {
             Text("Bilan · \(period.label)")
+        } footer: {
+            if let notice = settings.suspectNotice(in: period.interval(now: now, calendar: .current)) {
+                Text(notice)
+            }
         }
     }
 

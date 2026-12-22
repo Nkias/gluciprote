@@ -325,31 +325,40 @@ public final class AnnouncedMealJournal: @unchecked Sendable {
 
     public init(fileURL: URL = AnnouncedMealJournal.defaultURL) { self.fileURL = fileURL }
 
-    private func load() -> [AnnouncedMealEntry] {
-        guard let data = try? Data(contentsOf: fileURL) else { return [] }
-        return (try? JSONDecoder().decode([AnnouncedMealEntry].self, from: data)) ?? []
+    /// nil : fichier présent mais illisible (il n'est alors jamais remplacé par une liste vide).
+    private func loadIfReadable() -> [AnnouncedMealEntry]? {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? JSONDecoder().decode([AnnouncedMealEntry].self, from: data)
     }
 
-    private func save(_ entries: [AnnouncedMealEntry]) {
-        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(entries) { try? data.write(to: fileURL, options: .atomic) }
+    private func load() -> [AnnouncedMealEntry] { loadIfReadable() ?? [] }
+
+    private func save(_ entries: [AnnouncedMealEntry]) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(entries).write(to: fileURL, options: .atomic)
+            return true
+        } catch { return false }
     }
 
-    public func append(_ entry: AnnouncedMealEntry, now: Date = Date()) {
+    /// Faux : rien n'est inscrit (journal illisible ou écriture refusée).
+    @discardableResult
+    public func append(_ entry: AnnouncedMealEntry, now: Date = Date()) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        var entries = load()
+        guard var entries = loadIfReadable() else { return false }
         entries.append(entry)
         let limit = now.addingTimeInterval(-AnnouncedMealJournal.retention)
-        save(entries.filter { $0.date >= limit })
+        return save(entries.filter { $0.date >= limit })
     }
 
     /// Modifie l'entrée identifiée par sa date.
-    public func update(id: Date, _ change: (inout AnnouncedMealEntry) -> Void) {
+    @discardableResult
+    public func update(id: Date, _ change: (inout AnnouncedMealEntry) -> Void) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        var entries = load()
-        guard let index = entries.firstIndex(where: { $0.date == id }) else { return }
+        guard var entries = loadIfReadable(), let index = entries.firstIndex(where: { $0.date == id }) else { return false }
         change(&entries[index])
-        save(entries)
+        return save(entries)
     }
 
     public func entries(since: Date) -> [AnnouncedMealEntry] {
@@ -374,7 +383,8 @@ public enum AnnouncedTakeover: Equatable, Sendable {
     /// Aucune suite automatique (raison pour le journal).
     case nothing(String)
     /// La nuit : aucune suite, l'utilisateur en est averti.
-    case nightNotice
+    /// Épisode clos à garder (nil : données insuffisantes).
+    case nightNotice(AutoMealEpisode?)
 }
 
 public extension AnnouncedMeal {
@@ -384,7 +394,7 @@ public extension AnnouncedMeal {
     /// « Je ne mange pas / plus tard » : conseil de sucre si la prévision sans repas passe sous ce seuil dans les 4 h.
     static let notEatenLowGlucose = 70.0
     static let notEatenHorizon: TimeInterval = 4 * 3600
-    static let nightNoticeText = "La suite n'est pas envoyée la nuit (verrou de nuit). Refais un bolus si besoin."
+    static let nightNoticeText = "La nuit, rien ne part seul. Saisis ton repas dans Gluciprote : la dose est recalculée et le complément part."
     static let sugarAdviceText = "Ta glycémie pourrait descendre sous 70 : prends du sucre si besoin."
     /// Fin d'un repas annoncé arrêté par l'utilisateur : rien ne repart d'ici, il faut refaire « Je mange ».
     static let notEatenStoppedText = "Plus rien ne sera envoyé pour ce repas. Si tu manges finalement, touche « Je mange » à nouveau."
@@ -410,24 +420,26 @@ public extension AnnouncedMeal {
     static func takeOver(existing: AutoMealEpisode?, type: AnnouncedMealType, plan: AnnouncedMealPlan, sentFirst: Double,
                          carbsSaved: Bool, firstDoseKnown: Bool, recentUserBolus: Double?, glucose: Double?, mode: LoopMode,
                          pumpPiloted: Bool, senderReady: Bool, carbEntryID: UUID?, now: Date, timeZone: TimeZone,
-                         id: UUID = UUID()) -> AnnouncedTakeover {
+                         id: UUID = UUID(), userBolusSinceStart: Double? = nil) -> AnnouncedTakeover {
         guard carbsSaved else { return .nothing("écran Bolus annulé") }
         guard firstDoseKnown else { return .nothing("dose du premier geste inconnue (données de la pompe anciennes)") }
         guard sentFirst.isFinite, sentFirst >= 0 else { return .nothing("dose du premier geste illisible") }
         guard mode != .open else { return .nothing("boucle ouverte") }
         guard pumpPiloted else { return .nothing("pompe non pilotée par Loop") }
-        if NightWindow.contains(now, timeZone: timeZone) { return .nightNotice }
-        guard mode == .semiClosed || senderReady else { return .nothing("Loop ne sait pas envoyer la suite") }
-        guard let glucose, glucose.isFinite else { return .nothing("glycémie inconnue") }
-        guard plan.totalUnits.isFinite, plan.totalUnits > 0 else { return .nothing("aucune dose estimée") }
-        guard let recentUserBolus, recentUserBolus.isFinite else { return .nothing("bolus récents illisibles") }
+        // La nuit, aucune suite ne part seule ; le repas est gardé, clos, pour qu'une vraie saisie le reprenne.
+        let night = NightWindow.contains(now, timeZone: timeZone)
+        func unavailable(_ why: String) -> AnnouncedTakeover { night ? .nightNotice(nil) : .nothing(why) }
+        guard mode == .semiClosed || senderReady else { return unavailable("Loop ne sait pas envoyer la suite") }
+        guard let glucose, glucose.isFinite else { return unavailable("glycémie inconnue") }
+        guard plan.totalUnits.isFinite, plan.totalUnits > 0 else { return unavailable("aucune dose estimée") }
+        guard let recentUserBolus, recentUserBolus.isFinite else { return unavailable("bolus récents illisibles") }
 
         // Repas automatique en cours, ou terminé depuis moins de 15 min (date de fin dans le futur comprise : dans le
         // doute, même repas) : ce qu'il a envoyé est déduit.
         var already = 0.0
         let closedExisting = existing?.isActive == true
         if let taken = takenOverEpisode(existing, now: now) {
-            guard taken.sentUnits.isFinite else { return .nothing("repas automatique en cours illisible") }
+            guard taken.sentUnits.isFinite else { return unavailable("repas automatique en cours illisible") }
             already = max(0, taken.sentUnits)
         }
 
@@ -450,6 +462,9 @@ public extension AnnouncedMeal {
             episode.deliveredUnits = sentFirst
         }
         episode.takenOverUnits = already > 0 ? already : nil
+        if let taken = takenOverEpisode(existing, now: now) {
+            carryEntries(from: taken, into: &episode, userBolusSinceStart: userBolusSinceStart)
+        }
         if sentFirst > 0 {
             episode.parts = 1
             // Le premier geste vient de partir : la partie suivante attend 15 min, comme après tout envoi.
@@ -462,7 +477,36 @@ public extension AnnouncedMeal {
         episode.announcedType = type
         episode.carbEntryID = carbEntryID
         episode.window = type.hasSecondWave ? secondWaveWindow : nil
+        if night {
+            episode.ended = now
+            episode.endReason = .windowOver
+            return .nightNotice(episode)
+        }
         return .start(episode, closedExisting: closedExisting)
+    }
+
+    /// saisie A, « Je mange », saisie B : la dose de B se calcule sur A + B, depuis le vrai début du repas.
+    /// Sans cette base, l'insuline active de départ contiendrait les parts déjà envoyées, déduites une seconde fois.
+    /// `userBolusSinceStart` : bolus de l'utilisateur depuis ce début, déduits aussi ; nil (illisible) : la base n'est pas
+    /// reprise, le calcul reste prudent.
+    static func carryEntries(from taken: AutoMealEpisode, into episode: inout AutoMealEpisode, userBolusSinceStart: Double?) {
+        let dates = (taken.carriedMealDates ?? []) + (taken.enteredMealDates ?? [])
+        let keys = (taken.carriedMealKeys ?? []) + [taken.enteredMealID].compactMap { $0 }
+        episode.carriedMealDates = dates.isEmpty ? nil : dates
+        episode.carriedMealKeys = keys.isEmpty ? nil : keys
+        guard let startIOB = taken.startInsulinOnBoard, startIOB.isFinite,
+              let manual = userBolusSinceStart, manual.isFinite, manual >= 0 else { return }
+        episode.startInsulinOnBoard = max(0, startIOB) + manual
+        episode.entryStartGlucose = taken.entryStartGlucose ?? taken.baselineGlucose
+    }
+
+    /// Bolus de l'utilisateur entre le début du repas repris et l'annonce (parts de Loop retirées). nil : illisible.
+    static func userBolusSinceStart(existing: AutoMealEpisode?, announcedAt: Date, now: Date,
+                                    read: (_ since: Date, _ until: Date) -> Double?) -> Double? {
+        guard let taken = takenOverEpisode(existing, now: now), taken.sentUnits.isFinite,
+              let given = read(min(taken.start.addingTimeInterval(-60), announcedAt), announcedAt), given.isFinite else { return nil }
+        // Les unités elles-mêmes reprises d'un épisode antérieur sont parties avant ce début.
+        return max(0, given - max(0, taken.sentUnits - (taken.takenOverUnits ?? 0)))
     }
 
     /// Repas automatique repris par une annonce : en cours, ou terminé depuis moins de 15 min (fin datée dans le futur

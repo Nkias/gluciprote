@@ -77,8 +77,10 @@ public enum DailyDebrief {
 
     /// Statistiques du jour local contenant `day` et des 7 jours qui finissent ce jour-là.
     /// - Parameter actions: journal des actions ; seules celles du jour sont gardées.
+    /// - Parameter insulinEntries: journal d'insuline, source du total réel (comme l'onglet Fantôme) ; nil : valeurs des décisions.
     public static func local(day: Date, journal: GhostJournal, reviews: [MealReviewResult],
-                             timeZone: TimeZone = .current, actions: [LoopAction] = []) -> DebriefStats {
+                             timeZone: TimeZone = .current, actions: [LoopAction] = [],
+                             insulinEntries: [InsulinLogEntry]? = nil) -> DebriefStats {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
         let start = cal.startOfDay(for: day)
@@ -91,8 +93,9 @@ public enum DailyDebrief {
             return journal.comparison(on: d, timeZone: timeZone)
         }
         let today = period(all, from: start, to: end, comparisons: [journal.comparison(on: start, timeZone: timeZone)],
-                           reviews: reviews)
-        let week = period(all, from: weekStart, to: end, comparisons: weekComparisons, reviews: reviews)
+                           reviews: reviews, insulinEntries: insulinEntries)
+        let week = period(all, from: weekStart, to: end, comparisons: weekComparisons, reviews: reviews,
+                          insulinEntries: insulinEntries)
         let decisions = all.filter { $0.date >= start && $0.date < end }.map {
             DecisionSummary(date: $0.date, glucose: $0.glucose, correctionUnits: $0.correctionUnits,
                             mealUnits: $0.mealUnits, locks: $0.locks, alert: $0.alert, reason: $0.reason)
@@ -102,7 +105,8 @@ public enum DailyDebrief {
     }
 
     private static func period(_ all: [GhostDecision], from start: Date, to end: Date,
-                               comparisons: [DayComparison], reviews: [MealReviewResult]) -> PeriodStats {
+                               comparisons: [DayComparison], reviews: [MealReviewResult],
+                               insulinEntries: [InsulinLogEntry]?) -> PeriodStats {
         let ds = all.filter { $0.date >= start && $0.date < end }
         let glucose = ds.compactMap(\.glucose).filter(\.isFinite)
         let inRange = glucose.filter { $0 >= low && $0 <= high }.count
@@ -119,7 +123,8 @@ public enum DailyDebrief {
             lows: glucose.filter { $0 < low }.count, highs: glucose.filter { $0 > high }.count,
             meanGlucose: glucose.isEmpty ? nil : glucose.reduce(0, +) / Double(glucose.count),
             peak: glucose.max(), alerts: ds.filter { $0.alert != nil }.count,
-            realUnits: ds.map(\.realBolusUnits).filter(\.isFinite).reduce(0, +),
+            realUnits: GhostRealDoses.resolve(entries: insulinEntries, fallback: GhostRealDoses.fromDecisions(ds),
+                                              from: start, to: end).map(\.units).reduce(0, +),
             ghostUnits: ds.map(\.totalUnits).filter(\.isFinite).reduce(0, +),
             mealsEntered: entered, mealsDetected: detected, missedMeals: entered - detected,
             falseDetections: comparisons.reduce(0) { $0 + $1.falseDetections },

@@ -11,6 +11,22 @@ enum PlatePhotoButtonState: Equatable {
     /// Ni appareil photo ni photothèque : rien à proposer.
     case disabled
 
+    /// Effet d'un appui sur le bouton ; nil quand il est grisé.
+    enum Tap: Equatable {
+        /// Choix de la source, puis analyse de l'assiette entière.
+        case chooseSource
+        /// Message qui explique comment brancher Claude.
+        case explainNeedsAI
+    }
+
+    var tap: Tap? {
+        switch self {
+        case .enabled: .chooseSource
+        case .needsAI: .explainNeedsAI
+        case .disabled: nil
+        }
+    }
+
     static func state(cameraAvailable: Bool, libraryAvailable: Bool, claudeConnected: Bool) -> Self {
         guard cameraAvailable || libraryAvailable else { return .disabled }
         return claudeConnected ? .enabled : .needsAI

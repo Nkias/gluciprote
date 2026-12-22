@@ -57,7 +57,14 @@ struct AlertsSettingsPage: View {
                     }
                 }
             }
-            AlertInboxBanner(messages: AlertReviewIndex.distinct(messages, active: active))
+            if let page = loop?.splitBolusSettingsView() {
+                Section {
+                    NavigationLink { page } label: {
+                        SettingsRow(title: "Types de bolus", symbol: "syringe", color: Theme.accent, soft: Theme.accentSoft,
+                                    value: "Duo, carré")
+                    }
+                }
+            }
             Section {
                 Picker("Mode", selection: $mode) {
                     ForEach(AlertsModeSetting.choices, id: \.id) { Text($0.label).tag($0.id) }
@@ -76,8 +83,25 @@ struct AlertsSettingsPage: View {
                     Text("L'interrupteur des alertes se trouve ici seulement. Coupées ici, elles le sont partout. Les alertes d'hypo sonnent toujours.")
                 }
             }
+            if let page = loop?.hypoGuardSettingsView() {
+                Section {
+                    NavigationLink { page } label: {
+                        SettingsRow(title: "Garde anti-hypo et doses automatiques", symbol: "shield.lefthalf.filled", color: Theme.danger,
+                                    soft: Theme.dangerSoft, value: "")
+                    }
+                } footer: {
+                    Text("Seuils, coupures de basale et sons de la garde de Loop, et prévision sous laquelle aucune dose automatique ne part.")
+                }
+            }
+            AlertSwitchesSection()
+            if let store { AlertSoundsSection(store: store) }
             AlertThresholdsSections(loop: loop, store: store)
             ScheduledAlertsSection(loop: loop)
+            if let store, let monitor = alertMonitor ?? Glucoprot.shared?.monitor {
+                NotificationsSection().environment(store).environment(monitor)
+            }
+            // Messages et historique en fin de page (demande de conception) ; les alertes en cours restent en haut.
+            AlertInboxBanner(messages: AlertReviewIndex.distinct(messages, active: active))
         }
         .themedList()
         .scrollDismissesKeyboard(.interactively)
@@ -97,6 +121,37 @@ struct AlertsSettingsPage: View {
     }
 }
 
+/// Section « Sons » : quand sonne chaque alerte non critique. Muette, elle reste affichée et inscrite dans les messages.
+private struct AlertSoundsSection: View {
+    @Bindable var store: Store
+    @State private var choices: [AlertSoundGroup: AlertSoundChoice] = [:]
+    @State private var threshold = LowPrealertThreshold.current()
+
+    var body: some View {
+        Section {
+            ForEach(AlertSoundGroup.allCases) { group in
+                Picker(group.title, selection: binding(group)) {
+                    ForEach(AlertSoundChoice.allCases) { Text($0.label).tag($0) }
+                }
+            }
+            Picker("Seuil de la préalerte basse", selection: $threshold) {
+                ForEach(LowPrealertThreshold.choices, id: \.self) { Text(AlertsOverview.mgdl($0)).tag($0) }
+            }
+            .onChange(of: threshold) { _, new in LowPrealertThreshold.set(new) }
+            Toggle("Son des alarmes d'hypo la nuit", isOn: $store.settings.nightHypoAlarms)
+        } header: {
+            Text("Sons")
+        } footer: {
+            Text("La nuit va de 0 h à 6 h. Une alerte muette reste affichée et gardée dans les messages : seul le son est coupé. Sonnent toujours : la panne de pompe ou de cathéter, la garde anti-hypo de Loop (sauf réglage contraire dans sa page) et une glycémie mesurée sous \(AlertsOverview.mgdl(AlertMonitor.nightFloor)). Si la préalerte basse arrive déjà sous \(AlertsOverview.mgdl(AlertsOverview.hypoMgdl)), elle sonne. Déclenchée plus haut sans son, elle ne sonne pas une seconde fois : l'alerte d'hypoglycémie prend le relais.")
+        }
+    }
+
+    private func binding(_ group: AlertSoundGroup) -> Binding<AlertSoundChoice> {
+        Binding(get: { choices[group] ?? AlertSoundStore.choice(group, hyperAlarms: store.settings.hyperAlarms) },
+                set: { choices[group] = $0; AlertSoundStore.set($0, for: group) })
+    }
+}
+
 /// Section « Seuils d'alerte » : tous les seuils au même endroit. Un seul réglage existe vraiment pour les alertes de
 /// Gluciprote, la plage cible (le haut de la plage déclenche « Trop haut après le repas ») : il se règle ici et dans
 /// Configuration sur la même valeur. Les limites de l'Activité en direct renvoient à la page de Loop.
@@ -106,6 +161,7 @@ private struct AlertThresholdsSections: View {
 
     var body: some View {
         Section {
+            AlertThresholdRows()
             if let store {
                 RangeThresholdRows(store: store)
             }
@@ -143,8 +199,43 @@ private struct AlertThresholdsSections: View {
         } header: {
             Text("Autres seuils, en lecture")
         } footer: {
-            Text("Ces seuils sont fixés dans le code. Ceux de la garde anti-hypo ont été choisis par l'utilisateur : ils ne changent pas sans son accord.")
+            Text("Ceux de la garde anti-hypo se règlent plus haut, dans sa page. Les autres sont fixés dans le code.")
         }
+    }
+}
+
+/// Section « Alertes actives » : un interrupteur par alerte de Gluciprote.
+private struct AlertSwitchesSection: View {
+    @State private var states = Dictionary(uniqueKeysWithValues: AlertSwitch.allCases.map { ($0, AlertSwitchStore.isOn($0)) })
+
+    var body: some View {
+        Section {
+            ForEach(AlertSwitch.allCases) { alert in
+                Toggle(alert.title, isOn: Binding(get: { states[alert] ?? true },
+                                                  set: { states[alert] = $0; AlertSwitchStore.set($0, for: alert) }))
+            }
+        } header: {
+            Text("Alertes actives")
+        } footer: {
+            Text("Désactivée, une alerte ne s'affiche plus et ne sonne plus. L'hypoglycémie passe toujours sous \(AlertsOverview.mgdl(AlertMonitor.nightFloor)) et la panne de pompe ou de cathéter reste toujours active.")
+        }
+    }
+}
+
+/// Seuils des alertes d'hypo et d'hyper de Gluciprote. Le calcul de bolus n'est pas touché.
+private struct AlertThresholdRows: View {
+    @State private var hypo = AlertThresholds.hypo()
+    @State private var hyper = AlertThresholds.hyper()
+
+    var body: some View {
+        Stepper(value: $hypo, in: AlertThresholds.hypoRange, step: 5) {
+            LabeledContent("Alerte d'hypo", value: AlertsOverview.mgdl(hypo))
+        }
+        .onChange(of: hypo) { _, new in AlertThresholds.setHypo(new) }
+        Stepper(value: $hyper, in: AlertThresholds.hyperRange, step: 10) {
+            LabeledContent("Alerte d'hyper", value: AlertsOverview.mgdl(hyper))
+        }
+        .onChange(of: hyper) { _, new in AlertThresholds.setHyper(new) }
     }
 }
 

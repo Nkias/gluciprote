@@ -94,7 +94,7 @@ public enum AlertsCatalog {
         e("loopv4.pumpCheck.", "PumpCheckCenter.swift", prefix: true),
         e("gluciprote.prebolus", "PreBolusNotifier.swift", prefix: true),
         e("glucoprot.unmatchedInsulin.", "UnmatchedInsulin.swift", prefix: true),
-        e("glucoprot.mealFollowUp", "MealView.swift"),
+        e("glucoprot.mealFollowUp", "MealFollowUpReminder.swift"),
         e("bolusFailure", "NotificationManager.swift"),
     ]
 
@@ -114,6 +114,7 @@ public enum AlertsCatalog {
     /// Rappels du repas habituel.
     static let mealReminders: [AlertCatalogEntry] = [
         e("glucoprot.island.meal.", "MealSchedule.swift", prefix: true),
+        e("glucoprot.mealDraft.", "MealDraftStore.swift", prefix: true),
     ]
 
     /// Informations qui ne demandent aucun geste : elles ne sonnent pas en mode « Essentielles » (le journal des

@@ -82,6 +82,9 @@ final class AlertMonitor {
         // Alerte après repas dépassée (glycémie revenue dans la plage, ou plus de 3 h) : retirée.
         pinned = pinned.filter { $0.isStillRelevant(readings: store.glucoseReadings, settings: settings, now: .now) }
         alerts += pinned.filter { pin in !alerts.contains { $0.kind == pin.kind } }
+        // Alertes désactivées une par une dans la page Alertes (V103) ; sous 55 mg/dL, l'hypo passe toujours.
+        let latest = store.glucoseReadings.last { $0.source.isSensor && $0.date > .now.addingTimeInterval(-20 * 60) }?.mgdl
+        alerts = alerts.filter { AlertSwitchStore.allows($0.kind, latestMgdl: latest) }
         let fresh = alerts.filter(isNew)
         active = alerts + healthActive
         guard !fresh.isEmpty else { return }
@@ -103,19 +106,25 @@ final class AlertMonitor {
     /// (Voir aussi `LoopAlertsMute` : coupure choisie dans Loop.)
     nonisolated static let nightFloor = 55.0
 
-    /// Interrupteurs « Son des alarmes d'hyper » et « Son des alarmes d'hypo la nuit (0 h – 6 h) » : l'alerte
+    /// Choix de son par alerte (`AlertSoundStore`) et interrupteur « Son des alarmes d'hypo la nuit (0 h – 6 h) » : l'alerte
     /// reste toujours affichée, seul le son est coupé. Une glycémie mesurée sous 55 sonne toujours.
     /// Ne touche qu'aux alertes de prévision de Gluciprote, jamais à celles de Loop ni du capteur.
     nonisolated static func isSilent(_ alert: ForecastAlert, settings: Settings, readings: [GlucoseReading],
-                                     now: Date, calendar: Calendar = .current) -> Bool {
+                                     now: Date, calendar: Calendar = .current,
+                                     sounds: UserDefaults? = AlertSoundStore.shared) -> Bool {
+        let latest = readings.filter { $0.source.isSensor && $0.date <= now && $0.date > now.addingTimeInterval(-20 * 60) }
+            .max { $0.date < $1.date }
+        let underFloor = (latest?.mgdl ?? .infinity) < nightFloor
+        if let group = AlertSoundGroup.group(for: alert.kind), group != .fastFall {
+            return AlertSoundStore.choice(group, hyperAlarms: settings.hyperAlarms, defaults: sounds)
+                .isSilent(at: now, calendar: calendar)
+        }
         switch alert.kind {
-        case .hyper, .fastRise, .aboveExpected:
-            return !settings.hyperAlarms
         case .hypoNow, .hypo, .fastFall:
-            guard !settings.nightHypoAlarms, (0..<6).contains(calendar.component(.hour, from: now)) else { return false }
-            let latest = readings.filter { $0.source.isSensor && $0.date <= now && $0.date > now.addingTimeInterval(-20 * 60) }
-                .max { $0.date < $1.date }
-            return (latest?.mgdl ?? .infinity) >= nightFloor
+            guard !underFloor else { return false }
+            if alert.kind == .fastFall, AlertSoundStore.choice(.fastFall, hyperAlarms: settings.hyperAlarms, defaults: sounds)
+                .isSilent(at: now, calendar: calendar) { return true }
+            return !settings.nightHypoAlarms && (0..<6).contains(calendar.component(.hour, from: now))
         default:
             return false
         }
@@ -174,7 +183,7 @@ final class AlertMonitor {
             guard last.value > settings.rangeHigh else { continue }
             let expected = analysis.expected.min { abs($0.date.timeIntervalSince(last.date)) < abs($1.date.timeIntervalSince(last.date)) }
             let time = meal.date.formatted(date: .omitted, time: .shortened)
-            let trend = GlucoseModel.trend(store.glucoseReadings.filter(\.source.isSensor).sorted { $0.date < $1.date }, unit: settings.glucoseUnit)
+            let trend = GlucoseModel.trend(store.glucoseReadings.filter(\.source.isSensor).sortedByDate, unit: settings.glucoseUnit)
             // Sous la prévision et sans monter (04/12/2026, 189 mg/dL pour 369 prévus) : la descente est en cours, pas
             // d'alerte « Trop haut » ni de cause « pas assez d'insuline ».
             if let expected, last.value < expected.value * 0.85, (trend ?? 0) <= 0 { continue }

@@ -628,18 +628,27 @@ public final class GhostDebriefService: @unchecked Sendable {
 
     /// Statistiques locales et analyses des repas des 7 jours qui finissent le jour de `day`.
     public func stats(day: Date, timeZone: TimeZone, journal: GhostJournal? = nil) -> (DebriefStats, [MealReviewResult]) {
-        Self.stats(day: day, timeZone: timeZone, journal: journal ?? self.journal(), actions: actions.all)
+        Self.stats(day: day, timeZone: timeZone, journal: journal ?? self.journal(), actions: actions.all,
+                   insulinEntries: insulinEntries(for: day))
+    }
+
+    /// Journal d'insuline couvrant les 7 jours du débrief. nil pour un autre dossier que celui de Loop (tests).
+    private func insulinEntries(for day: Date, now: Date = Date()) -> [InsulinLogEntry]? {
+        guard journalURL == GhostJournal.journalURL else { return nil }
+        return InsulinLog.shared.recent(days: max(0, now.timeIntervalSince(day) / 86400) + Double(DailyDebrief.weekDays) + 2)
     }
 
     /// Même calcul, sur un journal déjà lu (débrief de 22 h et export pour un chat : une seule source).
     static func stats(day: Date, timeZone: TimeZone, journal j: GhostJournal,
-                      actions: [LoopAction] = []) -> (DebriefStats, [MealReviewResult]) {
+                      actions: [LoopAction] = [],
+                      insulinEntries: [InsulinLogEntry]? = nil) -> (DebriefStats, [MealReviewResult]) {
         let cal = DebriefSchedule.calendar(timeZone)
         let start = cal.startOfDay(for: day)
         let end = cal.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86400)
         let weekStart = cal.date(byAdding: .day, value: -(DailyDebrief.weekDays - 1), to: start) ?? start
         let reviews = GhostDayReport.reviews(journal: j, from: weekStart, to: end)
-        return (DailyDebrief.local(day: day, journal: j, reviews: reviews, timeZone: timeZone, actions: actions), reviews)
+        return (DailyDebrief.local(day: day, journal: j, reviews: reviews, timeZone: timeZone, actions: actions,
+                                   insulinEntries: insulinEntries), reviews)
     }
 
     /// Consigne et rapport complet pour Claude (prénom seulement).
@@ -650,7 +659,8 @@ public final class GhostDebriefService: @unchecked Sendable {
         let diagnostics = DebriefDiagnostics.compute(day: day, timeZone: timeZone, journal: j,
                                                      inputs: inputs(around: day, timeZone: timeZone),
                                                      settings: settings.current, versions: settings.versions,
-                                                     history: settings.history, now: now)
+                                                     history: settings.history, now: now,
+                                                     insulinEntries: insulinEntries(for: day))
         return DailyDebrief.claudeRequest(stats: stats, reviews: reviews, settings: settings.current,
                                           history: settings.versions, diagnostics: diagnostics)
     }
@@ -710,7 +720,8 @@ public final class GhostDebriefService: @unchecked Sendable {
             day: day, timeZone: timeZone, journal: journal ?? self.journal(),
             proposals: proposals ?? ProposalLog(fileURL: proposalsURL).events,
             settings: settings.current, versions: settings.versions, history: settings.history,
-            debriefs: debriefs.records, actions: actions.all, inputs: inputs(around: day, timeZone: timeZone), now: now))
+            debriefs: debriefs.records, actions: actions.all, inputs: inputs(around: day, timeZone: timeZone), now: now,
+            insulinEntries: insulinEntries(for: day)))
     }
 
     /// À appeler après chaque boucle : recalcule la notification de 22 h (toutes les 30 min) et, après 22 h,

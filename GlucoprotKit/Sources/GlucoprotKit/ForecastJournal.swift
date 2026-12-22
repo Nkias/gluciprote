@@ -269,7 +269,7 @@ enum ForecastJournal {
         let unknownDelivery = meal.automaticEpisodeID != nil && meal.automaticDeliveredUnits == nil
         let forecast = keptCurve != nil || unknownDelivery ? nil : GlucoseForecast.make(
             readings: Array(sensor.between(meal.date.addingTimeInterval(-forecastReadingsWindow), meal.date)),
-            meals: before, settings: settings, now: meal.date)
+            meals: before, settings: settings, now: meal.date, withAlerts: false)
 
         var inputs = ForecastEntry.Inputs()
         inputs.glucose = meal.glucose.map(toMgdl) ?? forecast.map { toMgdl($0.startValue) }
@@ -364,8 +364,10 @@ enum ForecastJournal {
             return forecastChanged(previous, meal)
         }
         guard !changed.isEmpty || !removed.isEmpty else { return (entries, []) }
-        // Capteur trié une fois pour tous les repas modifiés (migration au démarrage, import d'une sauvegarde).
-        let sensor = SensorReadings(changed.isEmpty ? [] : readings)
+        // Capteur trié une fois pour tous les repas modifiés (migration au démarrage, import d'une sauvegarde),
+        // à partir de l'heure qui précède le plus ancien.
+        let oldest = changed.map(\.date).min()?.addingTimeInterval(-forecastReadingsWindow)
+        let sensor = SensorReadings(oldest.map { start in readings.filter { $0.date >= start } } ?? [])
         // Indexer uniquement les repas modifiés. Les autres entrées gardent leur ordre relatif.
         let changedIDs = Set(changed.map(\.id))
         var bySource = Dictionary(grouping: result.filter {
@@ -431,10 +433,15 @@ enum ForecastJournal {
     /// Remplit les résultats à partir du capteur et des pesées. Les entrées closes ne changent plus ;
     /// `updatedAt` ne bouge que si le résultat change.
     static func completing(_ entries: [ForecastEntry], readings: [GlucoseReading], weights: [WeightEntry], now: Date) -> [ForecastEntry] {
-        guard entries.contains(where: { $0.outcome?.isFinal != true }) else { return entries }
-        let sensor = SensorReadings(readings)
+        // Calcul à échéance seulement : une entrée ouverte sans résultat attendu ne fait pas relire le capteur.
+        guard entries.contains(where: { isDue($0, now: now) }) else { return entries }
+        // Capteur à partir de la plus ancienne entrée à calculer (tolérance comprise), pas tout l'historique.
+        let oldest = entries.filter { $0.kind != .weight && isDue($0, now: now) }.map(\.createdAt).min()
+        let sensor = SensorReadings(oldest.map { date in
+            readings.filter { $0.date >= date.addingTimeInterval(-readingTolerance) }
+        } ?? [])
         return entries.map { entry in
-            guard entry.outcome?.isFinal != true else { return entry }
+            guard isDue(entry, now: now) else { return entry }
             let outcome = entry.kind == .weight
                 ? weightOutcome(entry, weights: weights, now: now)
                 : glucoseOutcome(entry, sensor: sensor, now: now)
@@ -444,6 +451,16 @@ enum ForecastJournal {
             entry.updatedAt = now
             return entry
         }
+    }
+
+    /// Entrée ouverte dont le calcul peut donner un résultat à `now` (`glucoseOutcome` rend nil avant).
+    static func isDue(_ entry: ForecastEntry, now: Date) -> Bool {
+        guard entry.outcome?.isFinal != true else { return false }
+        if entry.kind == .weight || entry.outcome != nil { return true }
+        let minutes = entry.predicted.map(\.minutes)
+        let first = entry.kind == .glucose ? minutes.min() : max(minutes.max() ?? 0, outcomeMinutes)
+        guard let first else { return false }
+        return now >= entry.createdAt.addingTimeInterval(Double(first) * 60 + readingTolerance)
     }
 
     /// Même résultat, à la date de complétion près.
@@ -531,7 +548,7 @@ enum ForecastJournal {
 /// Prévisions supprimées (à la main, ou avec leur repas ou leur pesée), gardées dans l'App Group comme les pesées
 /// supprimées (`WeightDeletions`) : la fusion avec le fichier de l'autre app ne les fait pas revenir.
 enum ForecastDeletions {
-    private static let key = "glucoprot.forecasts.deleted"
+    private static let key = StorageKeys.deletedForecasts
     private static let suiteName = Store.appGroup
 
     /// Identifiant → date de suppression.

@@ -13,6 +13,8 @@ public struct AutoMealCard: View {
     let onNotEaten: (() -> Void)?
     /// Repas déjà saisi (L3-T6) ; nil : pas encore saisi.
     let entry: AutoMealEntry?
+    /// Instant de lecture de `entry`, point de départ du décompte.
+    private let shownAt = Date()
 
     public init(context: AutoMealRemainderContext, active: Bool, onSendRemainder: @escaping () -> Void,
                 onNotEaten: (() -> Void)? = nil, entry: AutoMealEntry? = nil) {
@@ -30,7 +32,14 @@ public struct AutoMealCard: View {
             if let entry {
                 Text(AutoMealCardText.title(entry)).font(.subheadline)
                 Text(AutoMealCardText.firstPart(entry)).font(.caption).foregroundStyle(.secondary)
-                if let status = AutoMealCardText.status(entry.remainder) {
+                if case .waiting(_, .some) = entry.remainder {
+                    // Décompte vivant : la carte n'est redessinée par Loop qu'à certains moments.
+                    TimelineView(.periodic(from: shownAt, by: 1)) { timeline in
+                        Text(AutoMealCardText.status(AutoMealCardText.ticking(
+                            entry.remainder, elapsed: timeline.date.timeIntervalSince(shownAt)), waitReason: entry.waitReason) ?? "")
+                            .font(.caption).monospacedDigit()
+                    }
+                } else if let status = AutoMealCardText.status(entry.remainder, waitReason: entry.waitReason) {
                     Text(status).font(.caption)
                 }
             } else {

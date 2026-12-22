@@ -104,6 +104,14 @@ public struct SplitBolusPlan: Codable, Equatable, Sendable {
     public let totalUnits: Double
     public let intervalMinutes: Int
     public var sends: [SplitSend]
+    /// Date du dernier envoi du plan INITIAL (V103) : la borne de rattrapage de 30 min part de là et ne glisse jamais avec
+    /// les envois ajoutés. nil : plan enregistré avant la V103.
+    public let initialLastDate: Date?
+
+    /// Dernier instant où un envoi du plan peut partir.
+    public var catchUpDeadline: Date? {
+        (initialLastDate ?? sends.map(\.date).max())?.addingTimeInterval(Double(Self.catchUpWindowMinutes) * 60)
+    }
 
     /// Plan vide si la dose est inférieure au pas de la pompe. Envoi n°1 immédiat, les suivants à chaque intervalle.
     public init(kind: SplitBolusKind, totalUnits: Double, durationMinutes: Int? = nil,
@@ -137,6 +145,22 @@ public struct SplitBolusPlan: Codable, Equatable, Sendable {
         }
         intervalMinutes = interval
         sends = list
+        initialLastDate = list.last?.date
+    }
+
+    /// Part sûre maintenant, reste plus tard (`SafeMealPart`) : un bolus duo dont les deux parts sont inégales. nil : parts
+    /// invalides ou intervalle hors de 20 à 30 min.
+    public init?(firstUnits: Double, restUnits: Double, delayMinutes: Int, start: Date) {
+        guard firstUnits.isFinite, restUnits.isFinite, (20...30).contains(delayMinutes) else { return nil }
+        let first = Self.steps(firstUnits), rest = Self.steps(restUnits)
+        guard first >= 1, rest >= 1 else { return nil }
+        kind = .duo
+        totalUnits = Double(first + rest) * Self.pumpStepUnits
+        intervalMinutes = delayMinutes
+        let second = start.addingTimeInterval(Double(delayMinutes) * 60)
+        sends = [SplitSend(date: start, units: Double(first) * Self.pumpStepUnits, status: .pending, sentAt: nil),
+                 SplitSend(date: second, units: Double(rest) * Self.pumpStepUnits, status: .pending, sentAt: nil)]
+        initialLastDate = second
     }
 
     // MARK: Lecture (fonctions pures)
@@ -179,6 +203,7 @@ public struct SplitBolusPlan: Codable, Equatable, Sendable {
         if scheduled > now { return .skip(.notDue) }
         // Dernier envoi en attente : il se rattrape jusqu'à 30 min exactement après sa date, quel que soit l'intervalle du plan
         // (décision de conception) ; les autres, un intervalle (reportés sur le suivant).
+        if let deadline = catchUpDeadline, now > deadline { return .cancelRest(.catchUpExpired) }
         if nextPendingIndex(after: index) == nil {
             if now.timeIntervalSince(scheduled) > Double(Self.catchUpWindowMinutes) * 60 {
                 return .cancelRest(.catchUpExpired)
@@ -192,6 +217,15 @@ public struct SplitBolusPlan: Codable, Equatable, Sendable {
         }
         if !pumpReachable { return .skip(.pumpUnreachable) }
         return .send
+    }
+
+    /// « 1,35 U maintenant, 1,40 U à 15:02 » (duo) ; « 12 envois, un toutes les 7 min : 0,25 U maintenant, le dernier à 15:59 » (carré).
+    public func summary(timeZone: TimeZone) -> String {
+        guard let first = sends.first, let last = sends.last else { return "" }
+        let now = "\(LoopActions.number(first.units)) U maintenant"
+        if sends.count == 1 { return now + "." }
+        if sends.count == 2 { return "\(now), \(LoopActions.number(last.units)) U à \(LoopActions.time(last.date, timeZone))." }
+        return "\(sends.count) envois, un toutes les \(intervalMinutes) min : \(now), le dernier à \(LoopActions.time(last.date, timeZone))."
     }
 
     // MARK: Mise à jour
@@ -231,8 +265,7 @@ public struct SplitBolusPlan: Codable, Equatable, Sendable {
             // Aucun créneau n'est créé au-delà de la borne de rattrapage (30 min après la date prévue du dernier envoi) :
             // le surplus n'est alors pas envoyé (moins d'insuline, jamais plus).
             let date = max(sends[index].date, now).addingTimeInterval(Double(intervalMinutes) * 60)
-            let lastPlanned = sends.map(\.date).max() ?? sends[index].date
-            if date <= lastPlanned.addingTimeInterval(Double(Self.catchUpWindowMinutes) * 60) {
+            if let deadline = catchUpDeadline, date <= deadline {
                 sends.append(SplitSend(date: date, units: Double(surplus) * Self.pumpStepUnits, status: .pending, sentAt: nil))
             }
         }

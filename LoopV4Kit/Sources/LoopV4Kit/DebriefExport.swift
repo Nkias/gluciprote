@@ -26,11 +26,14 @@ public enum DebriefExport {
         public var inputs: [GhostInput]
         /// Heure de l'export : une fenêtre de repas pas encore écoulée est « non analysable ». nil : fin du jour.
         public var now: Date?
+        /// Journal d'insuline, source du total réel ; nil : valeurs notées dans les décisions.
+        public var insulinEntries: [InsulinLogEntry]?
 
         public init(day: Date, timeZone: TimeZone, journal: GhostJournal, proposals: [ProposalEvent],
                     settings: AlgorithmSettings, versions: [AlgorithmSettings], history: [SettingsVersionRecord],
                     debriefs: [DebriefRecord], actions: [LoopAction] = [], inputs: [GhostInput] = [],
-                    now: Date? = nil) {
+                    now: Date? = nil, insulinEntries: [InsulinLogEntry]? = nil) {
+            self.insulinEntries = insulinEntries
             self.actions = actions
             self.inputs = inputs
             self.now = now
@@ -54,14 +57,15 @@ public enum DebriefExport {
     public static func markdown(_ input: Input) -> String {
         let tz = input.timeZone
         let (stats, reviews) = GhostDebriefService.stats(day: input.day, timeZone: tz, journal: input.journal,
-                                                            actions: input.actions)
+                                                            actions: input.actions, insulinEntries: input.insulinEntries)
         let diagnostics = DebriefDiagnostics.compute(day: input.day, timeZone: tz, journal: input.journal,
                                                      inputs: input.inputs, settings: input.settings,
-                                                     versions: input.versions, history: input.history, now: input.now)
+                                                     versions: input.versions, history: input.history, now: input.now,
+                                                     insulinEntries: input.insulinEntries)
         let request = DailyDebrief.claudeRequest(stats: stats, reviews: reviews, settings: input.settings,
                                                  history: input.versions, diagnostics: diagnostics)
         let report = GhostDayReport.build(journal: input.journal, proposals: input.proposals, day: input.day,
-                                          timeZone: tz)
+                                          timeZone: tz, insulinEntries: input.insulinEntries)
         var data = exportData(input, stats: stats, reviews: reviews, report: report)
         data.diagnostics = diagnostics
         let dayName = DebriefSchedule.dayName(input.day, timeZone: tz)

@@ -142,6 +142,7 @@ struct EntryRows: View {
                         }
                         Spacer()
                         TextField("0", value: quantity(at: index).displayed(for: food, mode: entry.mode), format: .number)
+                            .selectsAllOnFocus()
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 56)

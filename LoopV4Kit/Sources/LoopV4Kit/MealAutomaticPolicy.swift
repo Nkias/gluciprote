@@ -49,7 +49,8 @@ public enum MealAutomaticPolicy {
     }
 
     public static func refusalText(_ reason: String) -> String {
-        if reason.contains("25 U") { return ceilingMessage }
+        // « 25 U » isolé seulement : « 3,25 U » ou « 125 U » ne parlent pas du plafond (audit m1).
+        if reason.range(of: #"(?<![\d,.])25 U"#, options: .regularExpression) != nil { return ceilingMessage }
         return "Aucune insuline envoyée : " + reason
     }
 }

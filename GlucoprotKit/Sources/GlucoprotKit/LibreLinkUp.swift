@@ -39,14 +39,14 @@ final class LibreService {
         case failed(String)
     }
 
-    static let emailKey = "libre.email"
-    static let passwordKey = "libre.password"
+    static let emailKey = StorageKeys.libreEmail
+    static let passwordKey = StorageKeys.librePassword
     /// Session gardée entre deux lancements (`LibreSession`), dans le trousseau comme le mot de passe.
-    static let sessionKey = "libre.session"
+    static let sessionKey = StorageKeys.libreSession
     static let credentialsMessage = "Identifiant ou mot de passe refusé par LibreLinkUp. Plus aucun essai tant que le mot de passe n'est pas ressaisi sur cet iPhone (Configuration › Glycémie › Capteur FreeStyle Libre)."
     /// Version de l'app LibreLinkUp annoncée au serveur, qui refuse les versions trop anciennes.
     private static let appVersion = "4.16.0"
-    private static let log = Logger(subsystem: "Gluciprote", category: "LibreLinkUp")
+    private static let log = Log.libre
 
     private(set) var status = Status.idle
     private(set) var current: Current?
@@ -65,7 +65,7 @@ final class LibreService {
     private(set) var lastSuccess: Date?
 
     /// Limitation des requêtes, gardée dans l'App Group : Gluciprote seule et Loop la respectent toutes les deux.
-    private static let backoffKey = "glucoprot.libre.backoff"
+    private static let backoffKey = StorageKeys.libreBackoff
     private static var defaults: UserDefaults { UserDefaults(suiteName: Store.appGroup) ?? .standard }
 
     private var backoff: LibreBackoff {
@@ -75,7 +75,9 @@ final class LibreService {
             return value
         }
         set {
-            if let data = try? JSONEncoder().encode(newValue) { Self.defaults.set(data, forKey: Self.backoffKey) }
+            // Rien de neuf (réussite après réussite) : pas d'écriture.
+            guard newValue != backoff, let data = try? JSONEncoder().encode(newValue) else { return }
+            Self.defaults.set(data, forKey: Self.backoffKey)
         }
     }
 

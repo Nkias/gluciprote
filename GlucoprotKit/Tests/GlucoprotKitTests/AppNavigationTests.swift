@@ -41,7 +41,7 @@ final class AppNavigationTests: XCTestCase {
     func test_otherSections() {
         let sections = AppNavigation.menuSections(inLoop: true, showsLoop: true, careAgenda: false)
         XCTAssertEqual(sections.map(\.title), ["SUIVRE", "MANGER", "INSULINE", "RÉGLAGES"])
-        XCTAssertEqual(sections[0].items, [.trends, .analysis])
+        XCTAssertEqual(sections[0].items, [.trends, .analysis, .simulator, .sensorDoubt])
         XCTAssertEqual(sections[2].items, [.insulinLog, .ghost, .mealHistory])
         XCTAssertEqual(sections[3].items, [.settings])
     }

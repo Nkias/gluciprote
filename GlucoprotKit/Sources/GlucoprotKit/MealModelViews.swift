@@ -261,6 +261,7 @@ private struct OptionRow: View {
                 }
                 Spacer()
                 TextField("0", value: $entry.quantity.displayed(for: food, mode: entry.mode), format: .number)
+                    .selectsAllOnFocus()
                     .keyboardType(.decimalPad)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 56)
