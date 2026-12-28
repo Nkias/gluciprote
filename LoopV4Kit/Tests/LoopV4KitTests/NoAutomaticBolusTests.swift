@@ -21,8 +21,10 @@ final class NoAutomaticBolusTests: XCTestCase {
         // Loop d'origine en fermée : sa correction est proposée à valider, comme en semi-fermée.
         XCTAssertEqual(BolusProposals.correctionToValidate(decision: decision, mode: .closed, algorithm: .loopOriginal,
                                                            loopCorrection: 2, trioCorrection: nil), 2)
-        XCTAssertEqual(BolusProposals.correctionToValidate(decision: decision, mode: .closed, algorithm: .trio,
+        XCTAssertEqual(BolusProposals.correctionToValidate(decision: decision, mode: .semiClosed, algorithm: .trio,
                                                            loopCorrection: 2, trioCorrection: 0.5), 0.5)
+        XCTAssertNil(BolusProposals.correctionToValidate(decision: decision, mode: .closed, algorithm: .trio,
+                                                         loopCorrection: 2, trioCorrection: 0.5))
         XCTAssertNil(BolusProposals.correctionToValidate(decision: decision, mode: .open, algorithm: .loopOriginal,
                                                          loopCorrection: 2, trioCorrection: nil))
     }
@@ -35,7 +37,19 @@ final class NoAutomaticBolusTests: XCTestCase {
             }
         }
         let confirmation = LoopModePolicy.confirmation(to: .closed, pumpSimulated: false, automaticDeliveryAllowed: true)
-        XCTAssertTrue(confirmation.message.contains("Aucun bolus automatique"))
+        // La stratégie native reste limitée. Le centre de propositions a son propre circuit en fermée.
+        XCTAssertFalse(confirmation.message.contains("Aucun bolus automatique"))
+        XCTAssertTrue(confirmation.message.contains("sans validation individuelle"))
+        XCTAssertTrue(confirmation.message.contains("Face ID"))
+        let semi = LoopModePolicy.confirmation(to: .semiClosed, pumpSimulated: false, automaticDeliveryAllowed: true)
+        XCTAssertFalse(semi.message.contains("sans validation individuelle"))
+        XCTAssertTrue(semi.message.contains("tu valides"))
+        let simulated = LoopModePolicy.confirmation(to: .closed, pumpSimulated: true, automaticDeliveryAllowed: false)
+        XCTAssertTrue(simulated.message.contains("aucune insuline ne sera envoyée"))
+        XCTAssertFalse(AutomaticAlgorithm.custom.summary.contains("ne fait que baisser"))
+        XCTAssertTrue(AutomaticAlgorithm.custom.summary.contains("en boucle fermée"))
+        XCTAssertFalse(AutomaticAlgorithm.custom.summary.contains("aucun bolus automatique"))
+
     }
 
     func testNightForbidsAutomaticBasalRaisesOnly() {

@@ -100,6 +100,9 @@ public struct AnnouncedMealPlan: Equatable, Sendable {
     /// Raisons d'exiger Face ID (point 61) : vide si la dose peut partir sur le seul geste « Je mange ».
     public var faceIDReasons: [DoseOrigin.FaceIDReason]
     public var requiresFaceID: Bool { !faceIDReasons.isEmpty }
+    /// (V104) De quoi refaire la dose avec des glucides multipliés ; nil : impossible à l'identique (plafond de la
+    /// recommandation de Loop, aucune dose).
+    public var basis: AnnouncedMealBasis?
 
     public init(type: AnnouncedMealType, moment: MealMoment, carbs: Double, totalUnits: Double,
                 firstUnits: Double, reason: String, loopRecommendation: Double? = nil,
@@ -112,6 +115,43 @@ public struct AnnouncedMealPlan: Equatable, Sendable {
         self.totalUnits = totalUnits
         self.firstUnits = firstUnits
         self.reason = reason
+    }
+}
+
+/// (V104) Entrées du calcul d'un « Je mange », gardées dans l'épisode pour « Repas plus gros / plus petit ».
+public struct AnnouncedMealBasis: Codable, Equatable, Sendable {
+    public var carbs: Double
+    public var carbRatio: Double
+    /// nil : pas de glycémie fraîche (correction nulle).
+    public var glucose: Double?
+    public var target: Double?
+    public var sensitivity: Double
+    public var insulinOnBoard: Double
+    /// Part du type (apéro et goûter) ; 1 pour les types repas.
+    public var share: Double
+    /// Bolus faits à la main avant l'annonce, retirés du total (posé à la reprise).
+    public var userBolus: Double = 0
+
+    /// Total avant plafonds et bolus à la main, arrondi au pas de la pompe.
+    private func total(_ choice: MealTimeDose.Choice?) -> Double {
+        let units = choice.map {
+            AnnouncedMealWholeDose.units(carbs: carbs, choice: $0, carbRatio: carbRatio, glucose: glucose, target: target,
+                                         sensitivity: sensitivity, insulinOnBoard: insulinOnBoard)
+        } ?? AnnouncedMealWholeDose.units(carbs: carbs, carbRatio: carbRatio, glucose: glucose, target: target,
+                                          sensitivity: sensitivity, insulinOnBoard: insulinOnBoard)
+        return CorrectionPolicy.roundDown(max(0, units * share))
+    }
+
+    /// Total du repas à couvrir. `choice` nil : exactement la dose prévue à l'annonce.
+    public func units(for choice: MealTimeDose.Choice?) -> Double {
+        max(0, min(total(choice), BolusCeiling.limit) - userBolus)
+    }
+
+    /// Borné par le bolus maximum de Loop et 25 U ; nil : plafond illisible.
+    public func scaled(choice: MealTimeDose.Choice, maxBolus: Double?) -> MealTimeDose.Scaled? {
+        guard let split = AutoMealCeiling.split(total: units(for: choice), maxBolus: maxBolus) else { return nil }
+        return MealTimeDose.Scaled(units: split.capped,
+                                   surplus: split.surplus + max(0, total(choice) - BolusCeiling.limit))
     }
 }
 
@@ -172,6 +212,8 @@ public enum AnnouncedMeal {
             sensitivity: sensitivity, insulinOnBoard: insulinOnBoard ?? .nan)
         if type == .apero || type == .gouter { total *= share }
         total = min(total, BolusCeiling.limit)
+        // (V104) Dose de la formule seule, avant la recommandation de Loop : sert à savoir si celle-ci la plafonne.
+        let uncapped = CorrectionPolicy.roundDown(max(0, total))
         // Recommandation de Loop illisible (non finie ou négative) : refus explicite, aucune dose.
         // Recommandation absente : aucun plafond connu, la fonction refuse elle-même (0 U, « recommandation indisponible »).
         let recoUnavailable = loopRecommendation == nil
@@ -188,9 +230,19 @@ public enum AnnouncedMeal {
             ? "Je mange : recommandation indisponible, aucune dose calculée."
             : "Je mange : \(type.label.lowercased()), \(decimal(carbs, 0)) g estimés, "
             + "\(decimal(total, 2)) U en une fois."
-        return AnnouncedMealPlan(type: type, moment: reference.moment, carbs: carbs, totalUnits: total,
-                                 firstUnits: first, reason: reason, loopRecommendation: loopRecommendation,
-                                 faceIDReasons: faceID)
+        var plan = AnnouncedMealPlan(type: type, moment: reference.moment, carbs: carbs, totalUnits: total,
+                                     firstUnits: first, reason: reason, loopRecommendation: loopRecommendation,
+                                     faceIDReasons: faceID)
+        // (V104) La recommandation de Loop ne se refait pas pour d'autres glucides : si elle plafonne la dose, pas de base.
+        if total > 0, total == uncapped, let insulinOnBoard {
+            let usable = freshGlucose(glucose, glucoseDate, now).flatMap { $0.isFinite ? $0 : nil }
+            plan.basis = AnnouncedMealBasis(carbs: carbs, carbRatio: carbRatio, glucose: usable,
+                                            target: target.flatMap { $0.isFinite ? $0 : nil },
+                                            sensitivity: sensitivity.isFinite ? sensitivity : 0,
+                                            insulinOnBoard: insulinOnBoard,
+                                            share: type == .apero || type == .gouter ? share : 1)
+        }
+        return plan
     }
 
     // MARK: - Outils
@@ -298,9 +350,14 @@ public struct AnnouncedMealEntry: Codable, Equatable, Sendable {
     public var totalSent: Double?
     /// Glucides de la saisie détaillée qui a repris le repas (tâche 4).
     public var enteredCarbs: Double?
+    /// V106 lot F : « repas habituel » dont la quantité a été retenue à l'écran. Glucides que la V105 aurait inscrits
+    /// (estimation basse multipliée par la taille réglée), gardés pour les habitudes (`MealRecord.habitCarbs`).
+    /// Absent des anciens journaux et des autres types.
+    public var habitCarbs: Double?
 
     public init(date: Date, type: AnnouncedMealType, carbs: Double, totalUnits: Double, proposedFirst: Double,
-                sentFirst: Double? = nil, carbEntryID: UUID? = nil, riseGlucose: Double? = nil) {
+                sentFirst: Double? = nil, carbEntryID: UUID? = nil, riseGlucose: Double? = nil,
+                habitCarbs: Double? = nil) {
         self.date = date
         self.type = type
         self.carbs = carbs
@@ -309,6 +366,7 @@ public struct AnnouncedMealEntry: Codable, Equatable, Sendable {
         self.sentFirst = sentFirst
         self.carbEntryID = carbEntryID
         self.riseGlucose = riseGlucose
+        self.habitCarbs = habitCarbs
     }
 }
 
@@ -476,6 +534,10 @@ public extension AnnouncedMeal {
         }
         episode.announcedType = type
         episode.carbEntryID = carbEntryID
+        if var basis = plan.basis {
+            basis.userBolus = max(0, recentUserBolus)
+            episode.announcedBasis = basis
+        }
         episode.window = type.hasSecondWave ? secondWaveWindow : nil
         if night {
             episode.ended = now

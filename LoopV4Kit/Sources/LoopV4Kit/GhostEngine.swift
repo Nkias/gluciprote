@@ -66,6 +66,13 @@ public enum GhostEngine {
         habitsCache.habits(for: input, settings: settings)
     }
 
+    /// Même heure locale pour le planificateur et le contexte horaire de CUSUM.
+    /// La préférence du jour remplace l’heure habituelle déjà ajustée.
+    static func dayHabits(for input: GhostInput, settings: AlgorithmSettings) -> [MealHabit] {
+        MealDayChanges.apply(mealHabits(for: input, settings: settings), changes: input.mealChanges ?? [],
+                             on: input.date, timeZone: input.timeZone)
+    }
+
     /// Libellé de version : « v4-1 » pour les réglages d'origine, « v4-1.n » pour la version n des réglages.
     public static func versionLabel(_ settings: AlgorithmSettings) -> String {
         settings.version == AlgorithmSettings.default.version ? algorithmVersion : "\(algorithmVersion).\(settings.version)"
@@ -100,6 +107,7 @@ public enum GhostEngine {
                               rules: GhostRules? = nil, dosesKnownToLoop: Bool = false) -> GhostDecision {
         var decision = decideReference(original, journal: journal, settings: settings, mode: mode,
                                        dosesKnownToLoop: dosesKnownToLoop)
+        decision.customPilotCalculation = mode == .live && dosesKnownToLoop
         guard let rules else { return decision }
         decision.loopMode = rules.mode
         if rules.mealDoses == .proposed, decision.mealUnits > 0 {
@@ -109,6 +117,11 @@ public enum GhostEngine {
             decision.reason += " ; Semi-fermée : repas \(format(proposed)) U proposé à la personne, non injecté dans la simulation"
         }
         return decision
+    }
+
+    /// L’épisode de repas d’un calcul simulé ne peut pas amorcer un épisode du pilote.
+    static func mealHistory(_ decisions: [GhostDecision], forPilot: Bool) -> [GhostDecision] {
+        decisions.filter { !$0.reconstructed && ($0.customPilotCalculation == true) == forPilot }
     }
 
     private static func decideReference(_ original: GhostInput, journal: GhostJournal,
@@ -159,14 +172,15 @@ public enum GhostEngine {
 
         // 3. Repas.
         // Repas sautés ou différés par l'utilisateur : appliqués aux habitudes du jour, pour tout ce qui suit.
-        let habits = MealDayChanges.apply(habitsCache.habits(for: input, settings: settings),
-                                          changes: input.mealChanges ?? [], on: now, timeZone: input.timeZone)
+        let habits = dayHabits(for: input, settings: settings)
+        MealDetectorDiagnostics.recordPlan(habits)
         func blocking(_ since: Date?) -> Bool { since.map { now < $0.addingTimeInterval(unreadableHours * 3600) } ?? false }
         let unreadable = blocking(journal.unreadableSince)
         let unsaved = blocking(journal.unsavedSince)
         // Épisode de la dernière décision AJOUTÉE (l'horloge peut reculer) ; une décision datée de plus d'1 h
         // dans le futur est ignorée.
-        let previousEpisode = history.last {
+        let episodes = mealHistory(history, forPilot: mode == .live && dosesKnownToLoop)
+        let previousEpisode = episodes.last {
             $0.date <= now.addingTimeInterval(futureToleranceHours * 3600)
         }?.episode
         var mealUnits = 0.0
@@ -177,7 +191,7 @@ public enum GhostEngine {
         if !unreadable && !unsaved {
             let step = MealPlanner.step(
                 input: input, habits: habits, state: previousEpisode,
-                previousMealDoses: recent.filter { $0.mealUnits != 0 }.map { ($0.date, $0.mealUnits) },
+                previousMealDoses: episodes.filter { $0.date >= now.addingTimeInterval(-unforecastHours * 3600) && $0.mealUnits != 0 }.map { ($0.date, $0.mealUnits) },
                 unforecastDoses: ghostRecent + correction.units, requireFullHistory: false, settings: settings,
                 ignoreEnteredMeals: mode == .ghost)
             episode = step.episode

@@ -85,7 +85,8 @@ enum FullBackupReadme {
                                              glucoprot.json (repas, aliments, recettes et repas types,
                                              pesées, cholestérol, glycémies, basales au stylo, réglages dont
                                              Mes îlots et heures des repas), claude-history/ (historique
-                                             Claude et ses photos), registre Santé
+                                             Claude et ses photos), plate-photos/ (photos d'assiette des repas),
+                                             registre Santé
         UserDefaults de l'App Group (userdefaults-appgroup.plist) :
           historique des préréglages (com.loopkit.overrideHistory), activité en direct / Dynamic Island
           (com.loopkit.Loop.liveActivity), aliments favoris de Loop (com.loopkit.Loop.favoriteFoods),

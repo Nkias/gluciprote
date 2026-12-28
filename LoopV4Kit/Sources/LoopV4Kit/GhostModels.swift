@@ -27,12 +27,26 @@ public struct MealRecord: Codable, Equatable, Sendable {
     /// Identifiant de la saisie (UUID du repas dans Gluciprote) ; absent des anciennes données.
     /// Sert à reconnaître un repas dont l'heure a été corrigée, ou qui a été supprimé.
     public var id: String?
+    /// V106 lot F : glucides comptés pour les habitudes quand ils diffèrent de `carbs`. Un « Je mange, repas habituel »
+    /// garde ici l'estimation basse qui le portait avant la V106 : la quantité retenue à l'écran (`carbs`, celle de la
+    /// dose du jour) ne déplace pas l'estimation basse, donc pas la dose automatique d'un repas non déclaré.
+    /// nil (tous les autres repas) : `carbs`.
+    public var habitCarbs: Double?
 
-    public init(date: Date, carbs: Double, moment: MealMoment, id: String? = nil) {
+    public init(date: Date, carbs: Double, moment: MealMoment, id: String? = nil, habitCarbs: Double? = nil) {
         self.date = date
         self.carbs = carbs
         self.moment = moment
         self.id = id
+        self.habitCarbs = habitCarbs
+    }
+
+    /// Le repas tel que les habitudes le comptent : `habitCarbs` à la place de `carbs` quand il existe.
+    var forHabits: MealRecord {
+        guard let habitCarbs else { return self }
+        var copy = self
+        copy.carbs = habitCarbs
+        return copy
     }
 }
 
@@ -265,6 +279,9 @@ public struct GhostDecision: Codable, Equatable, Sendable {
     /// Mode de boucle joué par le fantôme à cette boucle (§ 2 bis). Absent : décision d'avant les modes, ou
     /// reconstituée (référence).
     public var loopMode: LoopMode?
+    /// Origine du calcul seulement. Ce marqueur ne prouve ni commande ni délivrance.
+    /// Les anciennes décisions sans provenance restent consultables.
+    var customPilotCalculation: Bool?
     /// Semi-fermée : dose de repas PROPOSÉE à l'utilisateur, pas donnée dans la simulation (jamais comptée dans
     /// `totalUnits`). Absente du fichier si nulle.
     public var proposedMealUnits: Double {
@@ -308,7 +325,7 @@ public struct GhostDecision: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case date, correctionUnits, mealUnits, locks, detectedMeal, reason, realBolusUnits, glucose,
              insulinOnBoard, needsValidation, alert, episode, insufficientHistory, algorithmVersion, enteredMeals,
-             sequence, mealForecast, loopMode, blockedCorrectionUnits, cappedMealUnits, validationUnits
+             sequence, mealForecast, loopMode, customPilotCalculation, blockedCorrectionUnits, cappedMealUnits, validationUnits
         case reconstructedMark = "reconstructed"
         case proposedMealStorage = "proposedMealUnits"
     }
@@ -336,6 +353,7 @@ public struct GhostDecision: Codable, Equatable, Sendable {
         reconstructedMark = (try c.decodeIfPresent(Bool.self, forKey: .reconstructedMark)) == true ? true : nil
         // Mode inconnu (version plus récente) : lu comme absent.
         loopMode = (try? c.decodeIfPresent(String.self, forKey: .loopMode)).flatMap { $0.flatMap(LoopMode.init(rawValue:)) }
+        customPilotCalculation = try c.decodeIfPresent(Bool.self, forKey: .customPilotCalculation)
         proposedMealStorage = try c.decodeIfPresent(Double.self, forKey: .proposedMealStorage)
         blockedCorrectionUnits = try c.decodeIfPresent(Double.self, forKey: .blockedCorrectionUnits)
         cappedMealUnits = try c.decodeIfPresent(Double.self, forKey: .cappedMealUnits)

@@ -73,7 +73,7 @@ enum AnalysisTopic: String, CaseIterable, Identifiable {
 
 /// Période analysée.
 enum AnalysisPeriod: String, CaseIterable, Identifiable {
-    case now, day, week, month, quarter, halfYear, year
+    case now, day, week, fortnight, month, quarter, halfYear, year
 
     var id: String { rawValue }
 
@@ -82,6 +82,7 @@ enum AnalysisPeriod: String, CaseIterable, Identifiable {
         case .now: "Maintenant"
         case .day: "Journée"
         case .week: "Semaine"
+        case .fortnight: "14 jours"
         case .month: "Mois"
         case .quarter: "3 mois"
         case .halfYear: "6 mois"
@@ -94,6 +95,7 @@ enum AnalysisPeriod: String, CaseIterable, Identifiable {
         case .now: "les 6 dernières heures"
         case .day: "le jour choisi"
         case .week: "les 7 derniers jours"
+        case .fortnight: "les 14 derniers jours"
         case .month: "les 30 derniers jours"
         case .quarter: "les 3 derniers mois"
         case .halfYear: "les 6 derniers mois"
@@ -109,8 +111,8 @@ enum AnalysisPeriod: String, CaseIterable, Identifiable {
         case .day:
             let start = calendar.startOfDay(for: day)
             return DateInterval(start: start, end: min(now, start.addingTimeInterval(86_400)))
-        case .week, .month:
-            let days = self == .week ? 7 : 30
+        case .week, .fortnight, .month:
+            let days = self == .week ? 7 : (self == .fortnight ? 14 : 30)
             let start = calendar.date(byAdding: .day, value: -(days - 1), to: calendar.startOfDay(for: now)) ?? now
             return DateInterval(start: start, end: now)
         case .quarter: return ReviewPeriod.quarter.interval(now: now)
@@ -123,7 +125,7 @@ enum AnalysisPeriod: String, CaseIterable, Identifiable {
     fileprivate var detailedMeals: Bool {
         switch self {
         case .now, .day, .week: true
-        case .month, .quarter, .halfYear, .year: false
+        case .fortnight, .month, .quarter, .halfYear, .year: false
         }
     }
 
@@ -132,7 +134,7 @@ enum AnalysisPeriod: String, CaseIterable, Identifiable {
         switch self {
         case .now, .day: 5
         case .week: 15
-        case .month: 30
+        case .fortnight, .month: 30
         case .quarter: 60
         case .halfYear: 120
         case .year: 240
@@ -729,6 +731,7 @@ enum AnalysisBuilder {
         case .now: "les 6 dernières heures"
         case .day: "la journée du \(interval.start.formatted(.dateTime.weekday(.wide).day().month(.wide)))"
         case .week: "les 7 derniers jours"
+        case .fortnight: "les 14 derniers jours"
         case .month: "les 30 derniers jours"
         case .quarter: "les 3 derniers mois"
         case .halfYear: "les 6 derniers mois"

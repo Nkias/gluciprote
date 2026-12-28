@@ -8,6 +8,8 @@ struct TrendsView: View {
     @Environment(LibreService.self) private var libre
     @Environment(\.loopBridge) private var loop
     @State private var enteringWeight = false
+    /// Sauvegarde ouverte depuis le bandeau d'export en retard (V104).
+    @State private var openingExport = false
     /// Énergie active de Santé par jour, lue par la carte Poids et notée avec la pesée.
     @State private var weightActiveKcal: [Date: Double] = [:]
 
@@ -19,6 +21,7 @@ struct TrendsView: View {
             List {
                 // 7 jours sans pesée : rappel tout en haut.
                 WeightReminderBanner(entering: $enteringWeight)
+                ExportReminderBanner(opening: $openingExport)
                 // Module « Export et présentation du Suivi » : sa ligne, et plus bas `trendExportHost()`.
                 TrendsPresentationRow()
                 CaloriesTrend()
@@ -62,6 +65,7 @@ struct TrendsView: View {
             #endif
             }
             .sheet(isPresented: $enteringWeight) { WeightEntrySheet(activeKcal: weightActiveKcal) }
+            .navigationDestination(isPresented: $openingExport) { BackupPage(startExport: true) }
             .navigationTitle("Suivi")
             .menuButton()
             .refreshable {

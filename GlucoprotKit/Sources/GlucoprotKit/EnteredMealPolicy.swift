@@ -12,6 +12,9 @@ enum EnteredMealPolicy {
         return typedDose > 0
     }
 
+    /// (V104) Refus de Loop : ce repas a déjà un bolus duo ou carré (`UnsavedMealPlan.refusalText`).
+    static func isSplitAlreadyTaken(_ text: String) -> Bool { text.hasPrefix("Ce repas a déjà un bolus en plusieurs envois") }
+
     /// Point 65 : début du texte d'attente de Loop quand un bolus est en cours (BolusProposalCenter.heldWaitingResponsePrefix,
     /// texte complet « en attente de la fin du bolus de X U, fin estimée vers HH:MM »). Loop répond alors « admis » : glucides envoyés tout de
     /// suite sans dose, repas non marqué « dose annulée ».
@@ -74,6 +77,8 @@ enum EnteredMealPolicy {
     /// Motif absent : texte générique. Un suffixe « glucides enregistrés dans Loop » déjà présent n'est pas doublé.
     static func noInsulinText(reason: String?) -> String {
         guard var motif = reason else { return noInsulinCarbsInLoopText }
+        // (V104) De l'insuline est partie par le duo ou le carré : jamais « Aucune insuline envoyée ».
+        if isSplitAlreadyTaken(motif) { return "\(motif) Glucides enregistrés dans Loop." }
         let prefix = "Aucune insuline envoyée"
         if motif.hasPrefix(prefix) { motif.removeFirst(prefix.count) }
         for marker in ["glucides enregistrés", "glucides déjà"] {

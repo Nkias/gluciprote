@@ -39,6 +39,8 @@ struct SideMenu: View {
                     Section(section.title) {
                         if section.title == "RÉGLAGES" {
                             AlertsSettingsLink(loop: alerts)
+                            // V106 lotE
+                            AlertMessagesSettingsLink(loop: alerts)
                         }
                         ForEach(section.items) { screen in
                             Button {

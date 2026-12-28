@@ -39,6 +39,66 @@ final class SplitBolusRunnerTests: XCTestCase {
         XCTAssertEqual(r.committedUnits, 0)
     }
 
+    /// (V104) Plan d'un repas aux glucides non enregistrés : gardé sur disque, pris une seule fois, envoi incertain non crédité.
+    func testUnsavedPlanSurvivesRelaunchAndIsTakenByOneRequest() throws {
+        let suite = "unsaved-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertNil(UnsavedMealPlan.stored(in: defaults))
+        let b = Box(), r = runner()
+        let id = try XCTUnwrap(r.start(kind: .duo, totalUnits: 6, durationMinutes: nil, now: t0)).id
+        r.tick(now: t0, environment: env(b, glucose: t0))
+        UnsavedMealPlan.store(UnsavedMealPlan(recordID: id, units: 6, carbs: 36, date: t0), in: defaults)
+        // Relance : le reste est annulé, la part partie reste comptée.
+        let relaunched = runner()
+        var plan = try XCTUnwrap(UnsavedMealPlan.stored(in: defaults))
+        XCTAssertEqual(plan.unitsForMeal(carbs: 36.4, record: relaunched.record, now: t0), 3)
+        XCTAssertEqual(plan.confirmedUnits(try XCTUnwrap(relaunched.record)), 3, accuracy: 1e-9)
+        XCTAssertNil(plan.unitsForMeal(carbs: 36.5, record: relaunched.record, now: t0))
+        XCTAssertNil(plan.unitsForMeal(carbs: 36, record: relaunched.record, now: t0.addingTimeInterval(UnsavedMealPlan.lifetime)))
+        let request = UUID()
+        plan.takenBy = request
+        UnsavedMealPlan.store(plan, in: defaults)
+        let taken = try XCTUnwrap(UnsavedMealPlan.stored(in: defaults))
+        XCTAssertEqual(taken.unitsForMeal(carbs: 36, record: relaunched.record, now: t0, requestID: request), 3, "même demande : refusée")
+        XCTAssertNil(taken.unitsForMeal(carbs: 36, record: relaunched.record, now: t0, requestID: UUID()), "autre repas : libre")
+        XCTAssertNil(taken.unitsForMeal(carbs: 36, record: relaunched.record, now: t0))
+        UnsavedMealPlan.store(nil, in: defaults)
+        XCTAssertNil(UnsavedMealPlan.stored(in: defaults))
+    }
+
+    /// (V104) Plan remplacé par un autre : seul ce qui est parti compte pour le repas, rien si rien n'est parti.
+    func testReplacedUnsavedPlanKeepsWhatReallyLeft() throws {
+        defer { UnsavedMealPlan.store(nil) }
+        for sends in [0, 1] {
+            let b = Box(), r = runner()
+            let id = try XCTUnwrap(r.start(kind: .duo, totalUnits: 6, durationMinutes: nil, now: t0)).id
+            UnsavedMealPlan.store(UnsavedMealPlan(recordID: id, units: 6, carbs: 36, date: t0))
+            if sends == 1 { r.tick(now: t0, environment: env(b, glucose: t0)) }
+            r.cancel(now: t0)
+            XCTAssertNotNil(r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0))
+            let plan = try XCTUnwrap(UnsavedMealPlan.stored())
+            XCTAssertEqual(plan.unitsForMeal(carbs: 36, record: r.record, now: t0), sends == 1 ? 3 : nil)
+            r.cancel(now: t0)
+        }
+        // Remplacé avant cette version : la dose demandée est comptée entière.
+        XCTAssertEqual(UnsavedMealPlan(recordID: UUID(), units: 6, carbs: 36, date: t0).unitsForMeal(carbs: 36, record: nil, now: t0), 6)
+    }
+
+    /// (V104) Envoi sans réponse, app relancée : compté parti pour le repas, jamais crédité.
+    func testUnsavedPlanDoesNotCreditAnUncertainSend() throws {
+        let b = Box(), r = runner()
+        let id = try XCTUnwrap(r.start(kind: .duo, totalUnits: 6, durationMinutes: nil, now: t0)).id
+        r.observe(forecastMinMgdl: 120, glucoseDate: t0)
+        r.tick(now: t0, environment: env(b, glucose: t0, auto: nil))
+        let send = try XCTUnwrap(r.record?.inFlightSendID)
+        XCTAssertNil(r.lastMomentRefusal(sendID: send, now: t0))
+        let relaunched = try XCTUnwrap(runner().record)
+        let plan = UnsavedMealPlan(recordID: id, units: 6, carbs: 36, date: t0)
+        XCTAssertEqual(plan.unitsForMeal(carbs: 36, record: relaunched, now: t0), 3)
+        XCTAssertEqual(plan.confirmedUnits(relaunched), 0, accuracy: 1e-9)
+    }
+
     /// duo lancé sur la version d'essai, rien n'est parti et rien n'était dit.
     func testFirstSendNeverTriedIsAnnouncedOnceThenStillSent() throws {
         let r = runner(); let b = Box()
@@ -247,6 +307,24 @@ final class SplitBolusRunnerTests: XCTestCase {
         let id = r.record!.inFlightSendID!
         XCTAssertNotNil(r.lastMomentRefusal(sendID: id, now: t0))
         XCTAssertEqual(r.record?.plan.sends[1].status, .cancelled)
+    }
+
+    /// V104 : annulé au dernier contrôle, l'émetteur répond « non parti » : le motif reste affiché et il est annoncé une fois.
+    func testCancelledAtLastMomentKeepsReasonAndIsAnnounced() throws {
+        let r = runner(); let b = Box()
+        r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
+        r.tick(now: t0, environment: env(b, glucose: t0, auto: nil))
+        let id = try XCTUnwrap(r.record?.inFlightSendID)
+        r.observe(forecastMinMgdl: 60, glucoseDate: t0)
+        let why = try XCTUnwrap(r.lastMomentRefusal(sendID: id, now: t0))
+        b.pending?(.notSent)
+        XCTAssertEqual(r.record?.note, why)
+        XCTAssertEqual(r.record?.plan.sends.map(\.status), [.cancelled, .cancelled])
+        XCTAssertEqual(b.logs.filter(\.1).map(\.0), [why])
+        XCTAssertFalse(r.isActive)
+        let later = t0.addingTimeInterval(3600)
+        r.tick(now: later, environment: env(b, glucose: later))
+        XCTAssertEqual(b.sent, [2], "demandé une fois, refusé au dernier contrôle, jamais redemandé")
     }
 
     func testStaleResponseOfOldPlanIgnored() {
@@ -775,12 +853,131 @@ final class SplitBolusRunnerTests: XCTestCase {
         XCTAssertTrue(r.pumpAlertShown)
     }
 
+    /// (V104) Pompe jamais jointe après `markCallStarted` : `markCallNotMade`, l'envoi est reporté et non incertain.
+    func testCallNotMadeAfterStartedIsPostponedNotUncertain() {
+        let r = runner(); let b = Box()
+        r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
+        r.tick(now: t0, environment: env(b, glucose: t0))
+        let t1 = t0.addingTimeInterval(30 * 60)
+        r.tick(now: t1, environment: env(b, glucose: t1, auto: nil))
+        let id = r.record!.inFlightSendID!
+        r.observe(forecastMinMgdl: 120, glucoseDate: t1)
+        XCTAssertNil(r.lastMomentRefusal(sendID: id, now: t1))
+        XCTAssertTrue(r.markCallStarted(sendID: id))
+        r.markCallNotMade(sendID: id)
+        r.markPumpNotSent(sendID: id)
+        r.resolve(sendID: id, result: .notSent, now: t1, environment: env(b, glucose: t1))
+        XCTAssertEqual(r.record?.plan.sends[1].status, .pending, "à rattraper, pas parti")
+        XCTAssertNil(r.record?.inFlightSendID)
+        XCTAssertEqual(r.record?.lastPostponeWasPump, true)
+        XCTAssertTrue((r.record?.reserves ?? []).isEmpty, "aucune réserve d'insuline incertaine")
+        XCTAssertEqual(r.committedUnits, 2, accuracy: 1e-9)
+    }
+
+    /// (V104) Plan annulé pendant l'appel, puis pompe jamais jointe : annulé, jamais rattrapé, jamais incertain.
+    func testCallNotMadeAfterCancelIsCancelled() {
+        let r = runner(); let b = Box()
+        r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
+        r.tick(now: t0, environment: env(b, glucose: t0))
+        let t1 = t0.addingTimeInterval(30 * 60)
+        r.tick(now: t1, environment: env(b, glucose: t1, auto: nil))
+        let id = r.record!.inFlightSendID!
+        r.observe(forecastMinMgdl: 120, glucoseDate: t1)
+        XCTAssertNil(r.lastMomentRefusal(sendID: id, now: t1))
+        XCTAssertTrue(r.markCallStarted(sendID: id))
+        r.cancel(now: t1)
+        r.markCallNotMade(sendID: id)
+        r.markPumpNotSent(sendID: id)
+        r.resolve(sendID: id, result: .notSent, now: t1, environment: env(b, glucose: t1))
+        XCTAssertEqual(r.record?.plan.sends[1].status, .cancelled)
+        XCTAssertNil(r.record?.inFlightSendID)
+        XCTAssertTrue((r.record?.reserves ?? []).isEmpty)
+    }
+
     func testBannerConfirmationMentionsSendAlreadyTransmitted() {
         let r = runner(); let b = Box()
         r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0)
         r.tick(now: t0, environment: env(b, glucose: t0))
         XCTAssertTrue(SplitBolusBannerView.confirmationText(r.record!).message.contains("déjà transmis à la pompe"))
     }
+
+    // MARK: Plan d'un repas (V104)
+
+    private func mealEnv(_ box: Box, forecast: Double = 120, date: Date) -> SplitBolusEnvironment {
+        var e = env(box, forecast: forecast, glucose: date)
+        e.forecastDate = { date }
+        return e
+    }
+
+    func testMealPlanWaitsForForecastWithCarbs() throws {
+        let r = runner(); let b = Box()
+        let asked = expectation(description: "calcul demandé")
+        asked.assertForOverFulfill = false
+        r.requestForecast = { asked.fulfill() }
+        XCTAssertNotNil(r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0, forecastAfter: t0))
+        var old = env(b, glucose: t0)
+        old.forecastDate = { [t0] in t0.addingTimeInterval(-60) }
+        r.tick(now: t0, environment: old)
+        wait(for: [asked], timeout: 2)
+        XCTAssertEqual(b.sent, [])
+        XCTAssertEqual(r.record?.plan.sends.map(\.status), [.pending, .pending], "ni envoi ni report")
+        r.tick(now: t0.addingTimeInterval(30), environment: mealEnv(b, date: t0.addingTimeInterval(20)))
+        XCTAssertEqual(b.sent, [2])
+        XCTAssertNil(r.record?.forecastAfter)
+        XCTAssertEqual(r.committedUnits, 2, accuracy: 1e-9)
+    }
+
+    func testMealPlanForecastBelowFloorCancelsBeforeFirstSend() {
+        let r = runner(); let b = Box()
+        XCTAssertNotNil(r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0, forecastAfter: t0))
+        r.tick(now: t0.addingTimeInterval(30), environment: mealEnv(b, forecast: 60, date: t0.addingTimeInterval(20)))
+        XCTAssertEqual(b.sent, [])
+        XCTAssertFalse(r.isActive)
+        XCTAssertEqual(r.record?.note, "Prévision sous 70 mg/dL : le reste du bolus est annulé.")
+    }
+
+    func testMealPlanWithoutForecastCancelsAfterSixMinutes() {
+        let r = runner(); let b = Box()
+        XCTAssertNotNil(r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0, forecastAfter: t0))
+        var old = env(b, glucose: t0)
+        old.forecastDate = { [t0] in t0.addingTimeInterval(-60) }
+        r.tick(now: t0.addingTimeInterval(359), environment: old)
+        XCTAssertTrue(r.isActive)
+        r.tick(now: t0.addingTimeInterval(361), environment: old)
+        XCTAssertEqual(b.sent, [])
+        XCTAssertFalse(r.isActive)
+        XCTAssertEqual(r.record?.note, SplitBolusRunner.mealForecastExpiredText)
+        XCTAssertEqual(b.logs.last?.1, true, "annoncé")
+    }
+
+    func testMealPlanWaitingForForecastIsCancelledAtRelaunch() {
+        XCTAssertNotNil(runner().start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0, forecastAfter: t0))
+        let again = runner()
+        XCTAssertFalse(again.isActive)
+        XCTAssertEqual(again.committedUnits, 0)
+        XCTAssertTrue(again.record?.note?.contains("4,00 U non envoyés") == true, again.record?.note ?? "nil")
+    }
+
+    /// Format V103 (sans `forecastAfter`), valeurs fictives : le fichier se relit, le plan interrompu est annoncé une fois.
+    func testSplitBolusFileFromV103IsReadBack() throws {
+        let start = t0.timeIntervalSinceReferenceDate
+        let json = """
+        {"id":"00000000-0000-0000-0000-000000000001","needsAlert":false,
+         "plan":{"kind":"duo","totalUnits":4,"intervalMinutes":30,"initialLastDate":\(start + 1800),
+                 "sends":[{"date":\(start),"units":2,"status":"sent","sentAt":\(start)},
+                          {"date":\(start + 1800),"units":2,"status":"pending"}]}}
+        """
+        let decoded = try JSONDecoder().decode(SplitBolusRecord.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.forecastAfter)
+        XCTAssertEqual(decoded.committedUnits, 2, accuracy: 1e-9)
+        try Data(json.utf8).write(to: dir.appendingPathComponent("split-bolus.json"))
+        let r = runner()
+        XCTAssertEqual(r.record?.id, decoded.id)
+        XCTAssertFalse(r.isActive)
+        XCTAssertNotNil(r.takeInterruptionNotice())
+        XCTAssertNil(r.takeInterruptionNotice(), "une seule annonce")
+    }
+
 }
 
 /// V103 : envoi expiré, état non écrit, fichier incohérent, borne qui ne glisse plus, part à venir donnée à Loop.
@@ -850,5 +1047,22 @@ final class SplitBolusSafetyV103Tests: XCTestCase {
         XCTAssertNil(r.lastMomentRefusal(sendID: id, now: t0)); XCTAssertTrue(r.markCallStarted(sendID: id))
         XCTAssertEqual(r.plannedDoses(now: t0).map(\.units), [2], "l'envoi transmis est déjà compté par Loop")
         XCTAssertTrue(r.plannedDoses(now: t0.addingTimeInterval(3600)).allSatisfy { $0.date >= t0.addingTimeInterval(3600) })
+    }
+
+    /// (V104) Fichier illisible : copie de côté (octets d'origine), une note, et start() peut ensuite écrire.
+    func testUnreadableFileIsCopiedAside() throws {
+        let original = Data(#"{"format":"inconnu"}"#.utf8)
+        let file = dir.appendingPathComponent("split-bolus.json")
+        try original.write(to: file)
+        let r = runner()
+        XCTAssertNil(r.record)
+        XCTAssertEqual(r.takeFaultNotes().count, 1)
+        XCTAssertTrue(r.takeFaultNotes().isEmpty, "une seule fois")
+        XCTAssertEqual(try Data(contentsOf: file), original, "copié, jamais déplacé")
+        XCTAssertNotNil(r.start(kind: .duo, totalUnits: 4, durationMinutes: nil, now: t0))
+        let copies = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("split-bolus.illisible-") }
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(try XCTUnwrap(copies.first))), original)
+        XCTAssertTrue(runner().takeFaultNotes().isEmpty, "un fichier lisible ne laisse ni note ni copie")
     }
 }

@@ -107,6 +107,16 @@ final class EnteredMealMessagesTests: XCTestCase {
         XCTAssertEqual(EnteredMealPolicy.noInsulinText(reason: "  "), EnteredMealPolicy.noInsulinCarbsInLoopText)
     }
 
+    /// (V104) Duo ou carré déjà lancé : jamais « Aucune insuline envoyée », jamais la question « second repas ».
+    func testSplitAlreadyTakenKeepsItsReason() {
+        let text = "Ce repas a déjà un bolus en plusieurs envois : 6 U. Aucune dose n'est ajoutée."
+        XCTAssertTrue(EnteredMealPolicy.isSplitAlreadyTaken(text))
+        XCTAssertEqual(EnteredMealPolicy.noInsulinText(reason: text), text + " Glucides enregistrés dans Loop.")
+        XCTAssertEqual(EnteredMealPolicy.decide(mode: .closed, activeEpisode: false, cumulativeNetUnits: 6, alreadySent: 0,
+                                                refusal: text), .refused)
+        XCTAssertFalse(EnteredMealPolicy.isHeldWaiting(text))
+    }
+
     func testFreshDataWaitingTextIsRecognizedAsHeld() {
         XCTAssertTrue(EnteredMealPolicy.isHeldWaiting("Dose en attente de la prochaine boucle de Loop"))
         XCTAssertTrue(EnteredMealPolicy.isHeldWaiting("en attente de la fin du bolus de 5 U, fin estimée vers 14:07"))

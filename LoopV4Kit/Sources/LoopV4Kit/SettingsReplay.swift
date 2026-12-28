@@ -23,8 +23,7 @@ public struct ReplayVerdict: Equatable, Sendable {
     /// Jours dont le fichier d'entrées était illisible : absents du rejeu.
     public var skippedDays: [String] = []
     /// Boucles rejouées dont la dose du fantôme change avec les nouveaux réglages. 0 : le paramètre n'a aucun effet
-    /// sur le rejeu (temps dans la cible identique par construction). Information seulement : le verdict n'en
-    /// dépend pas.
+    /// sur le rejeu (temps dans la cible identique par construction). Cette situation ne justifie aucune adoption.
     public var changedLoops: Int? = nil
 }
 
@@ -79,23 +78,24 @@ extension DailyDebrief {
 
         var actual: [Double] = []
         var simulated: [Double] = []
-        // Doses plus anciennes que leur durée d'action : effet complet, cumulé une fois pour toutes (deux curseurs, les
-        // entrées étant triées) ; seules les doses encore en action sont recalculées : coût linéaire.
-        var settledEffect = 0.0
-        var firstActive = 0
+        // Le cumul historique ne doit jamais être soustrait indéfiniment aux mesures futures.
+        // Après la première expiration, l’effet global est indéterminé. Ne jamais valider sur cette base.
+        var active: [Int] = []
+        var expiredDifference = false
         for (i, input) in inputs.enumerated() {
-            while firstActive < i,
-                  input.date.timeIntervalSince(inputs[firstActive].date) / 60
-                    >= inputs[firstActive].curves.curve(at: inputs[firstActive].date).totalMinutes {
-                settledEffect += extra[firstActive]
-                firstActive += 1
+            if abs(extra[i]) > 1e-9 { active.append(i) }
+            active.removeAll { k in
+                let source = inputs[k]
+                let expired = input.date.timeIntervalSince(source.date) / 60 >= source.curves.curve(at: source.date).totalMinutes
+                if expired { expiredDifference = true }
+                return expired
             }
             guard let g = input.glucose.filter({ $0.date <= input.date && $0.mgdl.isFinite })
                 .max(by: { $0.date < $1.date })?.mgdl else { continue }
             let sensitivity = input.therapy.sensitivity
             guard sensitivity.isFinite, sensitivity > 0 else { return refuse("sensibilité invalide dans les données") }
-            var effect = settledEffect
-            for k in firstActive...i where extra[k] != 0 {
+            var effect = 0.0
+            for k in active {
                 effect += extra[k] * inputs[k].curves.curve(at: inputs[k].date).cumulativeEffect(
                     minutes: input.date.timeIntervalSince(inputs[k].date) / 60)
             }
@@ -110,9 +110,16 @@ extension DailyDebrief {
         verdict.candidateTimeInRange = tir(simulated)
         verdict.minimumSimulated = simulated.min()
 
+        if expiredDifference { verdict.candidateTimeInRange = nil }
         if let worst = zip(actual, simulated).filter({ $1 < low && $1 < $0 - 1e-9 }).min(by: { $0.1 < $1.1 }) {
             return refuse("hypo simulée : \(MealReview.number(worst.1)) mg/dL au lieu de "
                           + "\(MealReview.number(worst.0)) mg/dL")
+        }
+        if verdict.changedLoops == 0 {
+            return refuse("Rejeu non concluant. Aucune dose simulée ne change.")
+        }
+        if expiredDifference {
+            return refuse("Rejeu non concluant. Une différence a dépassé sa durée d’action et la trajectoire ultérieure reste inconnue.")
         }
         if tir(simulated) < tir(actual) - 1e-9 {
             return refuse("temps dans la cible en baisse : \(MealReview.number(tir(simulated) * 100)) % au lieu de "

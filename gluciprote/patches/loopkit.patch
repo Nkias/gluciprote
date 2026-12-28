@@ -316,6 +316,120 @@ index f99aca82206d8c909168d73a61ae26ed6b520570..805be3f2f3081b543673cfa31849e9d5
 +        }
 +    }
 +}
+diff --git a/LoopKit/InsulinKit/DoseStore.swift b/LoopKit/InsulinKit/DoseStore.swift
+index 712f9048ff5549150aef904156d46a506001ca47..80731bff64d4971e6bcdf02a7f6f608a39b24892 100644
+--- a/LoopKit/InsulinKit/DoseStore.swift
++++ b/LoopKit/InsulinKit/DoseStore.swift
+@@ -205,6 +205,7 @@ public final class DoseStore {
+         onReady: ((DoseStoreError?) -> Void)? = nil,
+         test_currentDate: Date? = nil
+     ) {
++        self.bolusRecordOrigin = provenanceIdentifier
+         self.insulinDeliveryStore = InsulinDeliveryStore(
+             healthKitSampleStore: healthKitSampleStore,
+             cacheStore: cacheStore,
+@@ -263,6 +264,7 @@ public final class DoseStore {
+         }
+     }
+ 
++    private let bolusRecordOrigin: String
+     private let persistenceController: PersistenceController
+ 
+     private let cacheLength: TimeInterval
+@@ -768,6 +770,93 @@ extension DoseStore {
+         }
+     }
+ 
++
++    /// Corrige uniquement la représentation locale d'un événement déjà lié à son cache.
++    /// Les deux lignes sont modifiées dans le même contexte et la même sauvegarde.
++    /// `allowingStaleEvent` (V106, lot L, faux par défaut : comportement inchangé) accepte en plus le seul état laissé
++    /// par une ancienne réécriture qui n'avait changé que l'événement : événement à `expected`, cache déjà à
++    /// `replacement`. Seul l'événement est alors remis à `replacement`.
++    public func reconcileStoredBolus(raw: Data, identifier: String, start: Date, end: Date,
++                                      expected: Double, replacement: Double,
++                                      allowingStaleEvent: Bool = false,
++                                      beforeWrite: @escaping () -> Bool = { true },
++                                      completion: @escaping (Bool) -> Void) {
++        let context = persistenceController.managedObjectContext
++        guard !persistenceController.isReadOnly, !raw.isEmpty,
++              identifier == raw.hexadecimalString, end >= start,
++              expected.isFinite, replacement.isFinite, expected >= 0, replacement >= 0,
++              expected != replacement, basalProfileApplyingOverrideHistory != nil else {
++            return completion(false)
++        }
++        let matches: (Double, Double) -> Bool = { abs($0 - $1) < 1e-9 }
++        // Quantité portée par l'événement de pompe, lue comme le fait le rapprochement.
++        let delivered: (PumpEvent) -> Double? = { $0.dose.map { $0.deliveredUnits ?? $0.programmedUnits } }
++        context.perform { [self] in
++            func pair() throws -> (PumpEvent, CachedInsulinDeliveryObject)? {
++                let events = PumpEvent.fetchRequest()
++                events.predicate = NSPredicate(format: "raw == %@", raw as NSData)
++                events.fetchLimit = 2
++                let eventRows = try context.fetch(events)
++                let deliveries = CachedInsulinDeliveryObject.fetchRequest()
++                deliveries.predicate = NSPredicate(format: "syncIdentifier == %@", identifier)
++                deliveries.fetchLimit = 2
++                let cacheRows = try context.fetch(deliveries)
++                guard eventRows.count == 1, cacheRows.count == 1,
++                      let event = eventRows.first, let cache = cacheRows.first,
++                      event.type == .bolus, event.syncIdentifier == identifier,
++                      !event.mutable, let dose = event.dose, dose.type == .bolus, dose.unit == .units,
++                      dose.startDate == start, dose.endDate == end,
++                      !cache.isMutable, cache.deletedAt == nil, !cache.manuallyEntered,
++                      cache.reason == .bolus, cache.hasLoopKitOrigin,
++                      cache.provenanceIdentifier == self.bolusRecordOrigin, cache.uuid == nil,
++                      cache.startDate == start, cache.endDate == end,
++                      matches(dose.deliveredUnits ?? dose.programmedUnits, cache.value)
++                        || (allowingStaleEvent && matches(dose.deliveredUnits ?? dose.programmedUnits, expected)
++                            && matches(cache.value, replacement)),
++                      matches(cache.value, expected) || matches(cache.value, replacement),
++                      max(expected, replacement) <= dose.programmedUnits + 1e-9
++                else { return nil }
++                return (event, cache)
++            }
++            do {
++                guard !context.hasChanges, let (event, cache) = try pair(),
++                      !(areReservoirValuesValid && (lastStoredReservoirValue?.startDate ?? .distantPast) > (lastPumpEventsReconciliation ?? .distantPast))
++                else { return completion(false) }
++                // Après l’attente de la file et le rapprochement, avant toute modification.
++                guard beforeWrite() else { return completion(false) }
++                // Hors `allowingStaleEvent`, l'événement et le cache concordent : les deux lignes changent ensemble,
++                // exactement comme avant. Avec lui, seule la ligne en retard est réécrite.
++                let cacheLags = !matches(cache.value, replacement)
++                let eventLags = allowingStaleEvent ? (delivered(event).map { !matches($0, replacement) } ?? true) : cacheLags
++                if cacheLags || eventLags {
++                    if eventLags { event.deliveredUnits = replacement }
++                    if cacheLags { cache.value = replacement }
++                    guard persistenceController.saveInternal() == nil else {
++                        context.rollback()
++                        return completion(false)
++                    }
++                    delegate?.doseStoreHasUpdatedPumpEventData(self)
++                    NotificationCenter.default.post(name: DoseStore.valuesDidChange, object: self)
++                }
++                getNormalizedDoseEntries(start: start.addingTimeInterval(-1), end: end.addingTimeInterval(1)) { result in
++                    guard case .success(let doses) = result else { return completion(false) }
++                    let found = doses.filter { $0.syncIdentifier == identifier }
++                    guard found.count == 1, let dose = found.first, dose.type == .bolus,
++                          dose.startDate == start, dose.endDate == end,
++                          matches(dose.deliveredUnits ?? dose.programmedUnits, replacement)
++                    else { return completion(false) }
++                    context.perform {
++                        guard !context.hasChanges, let (kept, saved) = try? pair(),
++                              matches(saved.value, replacement),
++                              !allowingStaleEvent || delivered(kept).map({ matches($0, replacement) }) == true
++                        else { return completion(false) }
++                        completion(true)
++                    }
++                }
++            } catch { completion(false) }
++        }
++    }
++
+     public func deletePumpEvent(_ event: PersistedPumpEvent, completion: @escaping (_ error: DoseStoreError?) -> Void) {
+         persistenceController.managedObjectContext.perform {
+ 
 diff --git a/LoopKit/InsulinKit/InsulinDeliveryStore.swift b/LoopKit/InsulinKit/InsulinDeliveryStore.swift
 index 4b18e18d136011e3bd09dd5a5e9cfb03e4adbed4..7607a98aefe4bc729f723db4d26bea31afdd363f 100644
 --- a/LoopKit/InsulinKit/InsulinDeliveryStore.swift

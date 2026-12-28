@@ -14,6 +14,11 @@ public final class PumpCheckCommands: @unchecked Sendable {
     public var decline: ((String) -> Void)?
     /// « Annuler la correction » (identifiant de l'écart).
     public var undo: ((String) -> Void)?
+    /// « Rétablir le bolus » (identifiant de l'écart, V106 lot L) : le résultat revient sur une file quelconque.
+    /// Rien n'est envoyé à la pompe : seul le journal de Loop est rétabli, si la pompe prouve la délivrance.
+    public var restore: ((String, @escaping (PumpRestorationOutcome) -> Void) -> Void)?
+    /// « Rétablir les N bolus » : chaque rétablissement possible, l'un après l'autre.
+    public var restoreAll: ((@escaping ([PumpRestorationOutcome]) -> Void) -> Void)?
     /// Patch en cours, nil si inconnu.
     public var currentPatch: (() -> Int?)?
 
@@ -52,8 +57,12 @@ public struct PumpCheckSummary: Equatable {
 public struct PumpCheckSettingsSection: View {
     @State private var entries: [PumpCheckEntry] = []
     @State private var summary: PumpCheckSummary?
+    /// Message de l'alerte : identification refusée ou résultat d'un rétablissement.
     @State private var authenticationError: String?
     @State private var readingEnabled = PumpHistorySwitch.isReadingEnabled()
+    /// Preuve de la pompe ou refus, pour chaque correction à 0 U sans ligne de pompe encore en place (V106, lot L).
+    @State private var restorations: [String: PumpRestoration] = [:]
+    @State private var restoring = false
 
     public init() {}
 
@@ -86,6 +95,12 @@ public struct PumpCheckSettingsSection: View {
         entry.status == .corrected || (entry.status == .confirmed && entry.appliedAt != nil)
     }
 
+    /// « Annuler la correction » n'est pas proposé pour une correction sans ligne de pompe : il y est toujours refusé.
+    /// Ces lignes montrent à la place la preuve de la pompe avec « Rétablir le bolus » ou la phrase du refus.
+    public static func offersUndo(_ entry: PumpCheckEntry) -> Bool {
+        isCorrected(entry) && !entry.discrepancy.hasNoBolusRecord
+    }
+
     private static func lastReadLine(_ date: Date?, now: Date, timeZone: TimeZone) -> String {
         guard let date else { return "Aucune lecture réussie" }
         var calendar = Calendar(identifier: .gregorian)
@@ -104,7 +119,9 @@ public struct PumpCheckSettingsSection: View {
 
     private func reload() {
         let journal = PumpCheckJournal.shared
-        entries = journal.entries.sorted { $0.discrepancy.start > $1.discrepancy.start }
+        let all = journal.entries
+        entries = all.sorted { $0.discrepancy.start > $1.discrepancy.start }
+        reloadRestorations(all)
         readingEnabled = PumpHistorySwitch.isReadingEnabled()
         let now = Date()
         let timing = LoopTiming.shared.summary(days: 7, now: now)
@@ -112,6 +129,89 @@ public struct PumpCheckSettingsSection: View {
                                currentPatch: PumpCheckCommands.shared.currentPatch?(),
                                journalSize: JournalSizes.currentTotal(), loopSeconds: timing,
                                sharedLine: SharedDefaultsBudget.line(UserDefaults(suiteName: GhostJournal.appGroup) ?? .standard))
+    }
+
+    /// Preuves de la pompe pour les corrections à 0 U sans ligne de pompe. Tout l'historique de la pompe est relu
+    /// hors du fil principal, seulement s'il reste une telle correction.
+    private func reloadRestorations(_ all: [PumpCheckEntry]) {
+        guard PumpRestorationPolicy.concernsAny(all) else {
+            if !restorations.isEmpty { restorations = [:] }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let verdicts = PumpRestorationPolicy.verdicts(journal: all,
+                                                          records: PumpHistoryReader().records(since: .distantPast),
+                                                          lines: InsulinLog.shared.entries)
+            DispatchQueue.main.async { restorations = verdicts }
+        }
+    }
+
+    /// Rétablissements possibles parmi les corrections encore en place.
+    private var restorablePlans: [PumpRestorationPlan] {
+        let current = Set(entries.filter(PumpRestorationPolicy.concerns).map(\.id))
+        return PumpRestorationPolicy.plans(restorations.filter { current.contains($0.key) })
+    }
+
+    /// « Rétablir le bolus » (après Face ID) : le résultat est affiché, quel qu'il soit.
+    private func restore(_ id: String) {
+        guard let command = PumpCheckCommands.shared.restore else {
+            authenticationError = PumpRestorationPolicy.text(.unavailable)
+            return
+        }
+        restoring = true
+        command(id) { outcome in
+            DispatchQueue.main.async {
+                restoring = false
+                authenticationError = PumpRestorationPolicy.text(outcome)
+                reload()
+            }
+        }
+    }
+
+    private func restoreAll() {
+        guard let command = PumpCheckCommands.shared.restoreAll else {
+            authenticationError = PumpRestorationPolicy.text(.unavailable)
+            return
+        }
+        restoring = true
+        command { outcomes in
+            DispatchQueue.main.async {
+                restoring = false
+                authenticationError = PumpRestorationPolicy.summary(outcomes)
+                reload()
+            }
+        }
+    }
+
+    /// Sous une correction à 0 U sans ligne de pompe : la preuve de la pompe avec le bouton ou la phrase du refus.
+    private func restorationRow(_ entry: PumpCheckEntry, _ verdict: PumpRestoration) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch verdict {
+            case .restorable(let plan):
+                Text(PumpRestorationPolicy.proofText(plan, timeZone: .current)).font(.callout)
+                // Sans bordure : seul le libellé déclenche le geste, pas toute la ligne de la liste.
+                Button(PumpRestorationPolicy.buttonTitle) {
+                    authenticate(PumpRestorationPolicy.reason) { restore(entry.id) }
+                }
+                .buttonStyle(.borderless)
+                .disabled(restoring)
+                Text(PumpRestorationPolicy.noInsulinText).font(.caption).foregroundStyle(.secondary)
+            case .refused(let refusal):
+                Text(PumpRestorationPolicy.text(refusal)).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Un seul geste pour tous les rétablissements possibles.
+    private func restoreAllRow(_ plans: [PumpRestorationPlan]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(PumpRestorationPolicy.allTitle(plans)) {
+                authenticate(PumpRestorationPolicy.allReason(plans)) { restoreAll() }
+            }
+            .buttonStyle(.borderless)
+            .disabled(restoring)
+            Text(PumpRestorationPolicy.noInsulinText).font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     /// Face ID (ou code de l'iPhone) avant chaque action.
@@ -130,6 +230,13 @@ public struct PumpCheckSettingsSection: View {
     }
 
     private func statusText(_ entry: PumpCheckEntry) -> String {
+        if entry.pendingStorage != nil { return "Vérification requise. Nouvelle écriture bloquée." }
+        if entry.resolvedByMatchAt != nil { return "Concordance retrouvée" }
+        if entry.discrepancy.pausedByBolus == true && entry.status == .observed { return "Écart normal, rien à faire" }
+        if entry.discrepancy.hasNoBolusRecord && entry.appliedAt == nil &&
+            (entry.status == .awaitingConfirmation || entry.status == .confirmed) {
+            return "Délivrance inconnue. Correction bloquée."
+        }
         switch entry.status {
         case .observed: return "Observé, rien corrigé"
         case .corrected: return "Corrigée d'après la pompe"
@@ -161,23 +268,30 @@ public struct PumpCheckSettingsSection: View {
                 }))
             ForEach(entries) { entry in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(entry.noticeText).font(.callout)
+                    Text(entry.displayNotice).font(.callout)
                     Text(statusText(entry)).font(.caption).foregroundStyle(.secondary)
-                    if entry.status == .awaitingConfirmation {
+                    if entry.status == .awaitingConfirmation && !entry.discrepancy.hasNoBolusRecord {
                         Button("Corriger") {
                             authenticate("Corriger l'insuline active d'après la pompe") {
                                 PumpCheckCommands.shared.confirm?(entry.id)
                             }
                         }
                     }
-                    if PumpCheckSettingsSection.isCorrected(entry) {
+                    if PumpCheckSettingsSection.offersUndo(entry) {
                         Button("Annuler la correction") {
                             authenticate("Annuler la correction d'après la pompe") {
                                 PumpCheckCommands.shared.undo?(entry.id)
                             }
                         }
                     }
+                    // `AnyView` : le type de la ligne ne s'allonge pas (pile du fil principal, audit).
+                    if PumpRestorationPolicy.concerns(entry), let verdict = restorations[entry.id] {
+                        AnyView(restorationRow(entry, verdict))
+                    }
                 }
+            }
+            if restorablePlans.count > 1 {
+                AnyView(restoreAllRow(restorablePlans))
             }
             Button("Revenir en observation") {
                 authenticate("Revenir en observation pour une semaine") {

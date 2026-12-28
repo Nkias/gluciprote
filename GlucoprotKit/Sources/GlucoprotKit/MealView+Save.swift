@@ -15,6 +15,8 @@ extension MealView {
     }
 
     var saveTitle: String {
+        if splitChosen == .duo { return "Lancer le bolus duo (Face ID)" }
+        if splitChosen == .square { return "Lancer le bolus carré (Face ID)" }
         if usesPump, loop?.enteredMealClosedLoop == true, !items.isEmpty { return "Enregistrer" }
         if items.isEmpty && injectedBolus > 0 { return "Enregistrer le bolus de correction" }
         if items.isEmpty && !hasManualGlucose { return "Enregistrer le repas" }
@@ -57,6 +59,11 @@ extension MealView {
             // Bolus de correction : gardé dans Gluciprote seulement. Une dose n'entre dans Loop que par la pompe,
             // son journal fait foi : jamais de dose déclarée par Gluciprote.
             saveMeal(bolus: bolus, date: Date.now, injectedByPump: true)
+            return
+        }
+        // V104 : duo et carré, même chemin dans les trois modes de boucle.
+        if splitChosen != .normal {
+            launchSplitMeal(splitChosen, units: chosenBolus, bridge: loop)
             return
         }
         let carbs = totalCarbs
@@ -116,18 +123,24 @@ extension MealView {
                 if case .incorporate(let total) = action {
                     let sentBefore = loop.recentAutomaticMealUnits
                     loop.incorporateEnteredMeal(totalUnits: total, mealDate: date, carbEntryID: carbID) { ok in
-                        // L3-T6 : dose réelle dans le message ; refus = « Rien n'est parti », jamais un succès.
-                        enteredDelivery.showTakeover(
-                            alreadySent: sentBefore, remainder: loop.enteredRemainderPlan ?? sentBefore.map { max(0, total - $0) },
-                            admitted: ok, surplusText: ok ? loop.automaticMealSurplus.map(EnteredMealPolicy.surplusText) : nil,
-                            status: { loop.enteredRemainderStatus })
+                        // (V104) Duo ou carré déjà lancé pour ce repas : la raison, pas « aucun envoi de plus prévu ».
+                        if ok, let covered = loop.mealCoveredBySplitBolus(carbs: carbs, mealID: carbID) {
+                            enteredDelivery.message = EnteredMealPolicy.noInsulinText(reason: covered)
+                        } else {
+                            // L3-T6 : dose réelle dans le message ; refus = « Rien n'est parti », jamais un succès.
+                            enteredDelivery.showTakeover(
+                                alreadySent: sentBefore, remainder: loop.enteredRemainderPlan ?? sentBefore.map { max(0, total - $0) },
+                                admitted: ok, surplusText: ok ? loop.automaticMealSurplus.map(EnteredMealPolicy.surplusText) : nil,
+                                status: { loop.enteredRemainderStatus })
+                        }
                         if let delivery = loop.automaticMealDelivery {
                             store.attachAutomaticMealDelivery(episodeID: delivery.episodeID,
                                 carbEntryIDs: delivery.carbEntryIDs, deliveredUnits: delivery.deliveredUnits)
                         }
                     }
                 } else {
-                    enteredDelivery.message = "Repas enregistré sans dose"
+                    enteredDelivery.message = loop.mealCoveredBySplitBolus(carbs: carbs, mealID: mealID)
+                        .map { EnteredMealPolicy.noInsulinText(reason: $0) } ?? "Repas enregistré sans dose"
                 }
             }
         } else if usesPump && !result.isWithheld {
@@ -177,9 +190,11 @@ extension MealView {
         // Le bolus est considéré comme fait à l'enregistrement : le contrôle Z part de maintenant.
         let delay = Double(bolusTiming?.delayMinutes ?? 0)
         if !items.isEmpty || bolus > 0 {
-            let meal = Meal(id: id, date: date, items: mealItems, glucose: glucose, bolus: bolus, moment: moment, byPen: usesPen && bolus > 0 ? true : nil,
+            let entered = Meal(id: id, date: date, items: mealItems, glucose: glucose, bolus: bolus, moment: moment, byPen: usesPen && bolus > 0 ? true : nil,
                             automaticEpisodeID: automaticEpisodeID, platePhotos: platePhotos.isEmpty ? nil : platePhotos,
                             plateEstimate: plateEstimate)
+            // Photos en fichiers à part (V104) ; écriture ratée : elles restent dans le repas.
+            let meal = PlatePhotoFiles.externalized(entered, in: PlatePhotoFiles.folder())
             store.commitMeal(meal, inLoop: loop != nil, loopCarbEntry: loopCarbEntry, manualDose: nil,
                              injectedByPump: injectedByPump,
                              forecastContext: forecastContext, delay: delay, monitor: monitor,
@@ -190,7 +205,10 @@ extension MealView {
             // Semi-fermée et fermée : la dose du repas est proposée à valider dans Loop, même si une dose a déjà été
             // notée avec le repas (choix de conception) ; elle est alors rappelée dans le motif.
             // seulement si aucun bolus n'a été fait avec le repas (sinon risque de double dose).
-            if !automaticPath, !items.isEmpty, bolus <= 0, advice.total > 0, !advice.isWithheld {
+            // (V104) Ni si un duo ou carré a déjà été lancé pour ce repas depuis l'écran Bolus : il devient sa dose.
+            let needsDose = !automaticPath && !items.isEmpty && bolus <= 0
+                && loop?.mealCoveredBySplitBolus(carbs: totalCarbs, mealID: meal.id) == nil
+            if needsDose, advice.total > 0, !advice.isWithheld {
                 let digits = store.settings.bolusDigits
                 var reason = "Repas saisi à \(date.hourMinuteText) : \(advice.carbs.fr()) g, dose calculée \(advice.total.fr(digits)) U."
                 if bolus > 0 { reason += " Attention : \(bolus.fr(digits)) U déjà notés avec ce repas." }

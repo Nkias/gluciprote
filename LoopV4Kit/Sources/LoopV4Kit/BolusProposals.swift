@@ -41,6 +41,8 @@ public struct BolusProposal: Codable, Equatable, Sendable, Identifiable {
     public var habitual: MealTimeDose.Habitual?
     /// Dose indiquée par l'utilisateur : un seul envoi de la dose entière, sans le plafond de 5 U des doses automatiques. nil : non.
     public var unitsIndicated: Bool?
+    /// Identifie les parts automatiques issues du détecteur, y compris pendant les rappels asynchrones.
+    public var requiresCustomMealPilot: Bool?
     /// Origine de l'envoi (point 58) : nil pour les anciennes propositions (traitées comme automatiques sauf dose indiquée).
     public var origin: DoseOrigin?
 
@@ -132,7 +134,9 @@ public enum BolusProposals {
             switch algorithm {
             case .loopOriginal: raw = loopCorrection
             case .custom: raw = ordinary ?? decision.correctionUnits
-            case .trio: raw = trioCorrection
+            case .trio:
+                // Le cache Trio ne contient que des hypothèses destinées à une validation.
+                raw = mode == .semiClosed ? trioCorrection : nil
             }
         }
         guard let raw, raw.isFinite, raw > 0 else { return nil }

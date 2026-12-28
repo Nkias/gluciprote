@@ -89,6 +89,7 @@ public enum AlertsCatalog {
         e("loopv4.autoMeal", "BolusProposalCenter.swift"),
         e("loopv4.announcedMeal", "BolusProposalCenter.swift", prefix: true),
         e("loopv4.offMealRise", "BolusProposalCenter.swift"),
+        e("loopv4.splitValidation", "BolusProposalCenter+SplitBolus.swift", prefix: true),
         e("loopv4.tempBasalProposal", "TempBasalProposal.swift", prefix: true),
         e("loopv4.basalCut", "LoopModeCenter.swift", prefix: true),
         e("loopv4.pumpCheck.", "PumpCheckCenter.swift", prefix: true),
@@ -117,6 +118,11 @@ public enum AlertsCatalog {
         e("glucoprot.mealDraft.", "MealDraftStore.swift", prefix: true),
     ]
 
+    /// (V104, décision de conception) Rappel d'export vers le Mac : essentiel, les journaux risquent d'être écrasés.
+    static let dataKeeping: [AlertCatalogEntry] = [
+        e("glucoprot.export.", "ExportReminder.swift", prefix: true),
+    ]
+
     /// Informations qui ne demandent aucun geste : elles ne sonnent pas en mode « Essentielles » (le journal des
     /// alertes les garde).
     static let others: [AlertCatalogEntry] = [
@@ -138,7 +144,7 @@ public enum AlertsCatalog {
         n("missedMeal", "NotificationManager.swift"),
     ]
 
-    public static let entries: [AlertCatalogEntry] = hypo + hyper + doses + devices + mealReminders + others
+    public static let entries: [AlertCatalogEntry] = hypo + hyper + doses + devices + mealReminders + dataKeeping + others
 
     /// Entrée qui couvre l'identifiant ; nil si l'identifiant n'est pas inventorié.
     public static func entry(for identifier: String) -> AlertCatalogEntry? {

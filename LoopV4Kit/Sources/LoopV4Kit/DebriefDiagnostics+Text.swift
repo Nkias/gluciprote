@@ -86,7 +86,7 @@ extension DebriefDiagnostics {
         lines.append("## Effet des corrections des 7 derniers jours sur le rejeu")
         if replayEffects.isEmpty { lines.append("Aucune correction proposée.") }
         for e in replayEffects {
-            lines.append("- \(e.date) : \(e.changes) (\(e.accepted ? "adoptée" : "refusée")) : \(e.effect)")
+            lines.append("- \(e.date) : \(e.changes) (\(e.accepted ? "adoptée" : (e.queued == true ? "en liste d'attente" : "refusée"))) : \(e.effect)")
         }
         return lines
     }

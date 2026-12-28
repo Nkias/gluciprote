@@ -40,6 +40,14 @@ extension Store {
         purgeExpiredDrafts()
     }
 
+    /// Sort du fichier principal les photos encore incluses, sans recompression (V104). Sans effet au passage suivant.
+    /// Jamais appelée depuis `save()`.
+    func movePlatePhotosOut() {
+        guard !unreadFile else { return }
+        let updated = PlatePhotoFiles.migrated(meals, main: Self.fileURL)
+        if updated != meals { meals = updated } // le didSet enregistre
+    }
+
     /// Remplace les données en mémoire, sans réécrire le fichier.
     func apply(_ snapshot: Snapshot) {
         isReloading = true

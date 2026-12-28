@@ -86,19 +86,34 @@ final class GhostTabTests: XCTestCase {
 
     // MARK: Réglages enregistrés
 
-    /// Entrées plates sans repas : un changement de pente de montée ne change aucune décision (rejeu accepté).
-    private func flatInputs() -> [GhostInput] {
-        stride(from: 0.0, through: 180, by: 15).map { minutes in
-            let now = at(12, 0).addingTimeInterval(minutes * 60)
-            let past = stride(from: 180.0, through: 0, by: -5).map { GlucosePoint(date: now.addingTimeInterval(-$0 * 60), mgdl: 120) }
-            let future = stride(from: 5.0, through: 360, by: 5).map { GlucosePoint(date: now.addingTimeInterval($0 * 60), mgdl: 120) }
-            return GhostInput(date: now, timeZone: paris, glucose: past, predicted: future, insulinOnBoard: 0,
+    /// Données fictives avec un effet observable du changement de part anticipée.
+    private func testMealInputs() -> [GhostInput] {
+        let meals = (1...40).map { MealRecord(date: at(12, 30).addingTimeInterval(-Double($0)*86400),
+                                             carbs: 50, moment: .lunch) }
+        return stride(from: 0.0, through: 180, by: 15).map { minutes in
+            let now = at(12, 15).addingTimeInterval(minutes * 60)
+            let g: Double = minutes < 75 ? 200 : 150
+            let past = stride(from: 180.0, through: 0, by: -5).map { GlucosePoint(date: now.addingTimeInterval(-$0 * 60), mgdl: g) }
+            let future = stride(from: 5.0, through: 360, by: 5).map { GlucosePoint(date: now.addingTimeInterval($0 * 60), mgdl: g) }
+            return GhostInput(date: now, timeZone: paris, glucose: past, predicted: future, insulinOnBoard: 1,
                               loopCorrectionUnits: 0, sensorReliable: true, pumpReachable: true, reservoir: 100,
-                              bolusInProgress: false, activityActive: false, lastAlcohol: nil, meals: [],
-                              therapy: TherapyValues(sensitivity: 20, carbRatio: 5, target: 100, suspendThreshold: 70,
-                                                     maxBolus: 10),
+                              bolusInProgress: false, activityActive: false, lastAlcohol: nil, meals: meals,
+                              therapy: TherapyValues(sensitivity: 50, carbRatio: 5, target: 100, suspendThreshold: 70, maxBolus: 10),
                               realBolusUnits: 0, predictedInsulinOnly: future)
         }
+    }
+
+    private func adopt(_ store: AlgorithmSettingsStore, _ parameter: String, _ from: Double, _ to: Double,
+                       now: Date = Date()) -> SettingsVersionRecord? {
+        store.apply(SettingChange(parameter: parameter, from: from, to: to, reason: "fixture"), origin: .claude,
+                    verdict: "fixture", now: now)
+    }
+
+    func testReplayWithoutEffectIsNotConclusive() throws {
+        let change = SettingChange(parameter: "riseSlope", from: 2, to: 2.5, reason: "test")
+        let r = DailyDebrief.replay(changes: [change], settings: .default, journalInputs: testMealInputs())
+        XCTAssertFalse(r.accepted)
+        XCTAssertEqual(r.changedLoops, 0)
     }
 
     func testMissingSettingsFileGivesDefaults() throws {
@@ -108,36 +123,36 @@ final class GhostTabTests: XCTestCase {
         XCTAssertTrue(store.history.isEmpty)
     }
 
-    func testProposalAcceptedByReplayIsAppliedToGhostOnly() throws {
+    func testApplyWritesOneNewVersion() throws {
         let store = AlgorithmSettingsStore(fileURL: try temporaryDirectory().appendingPathComponent("a.json"))
-        let records = store.propose([SettingChange(parameter: "riseSlope", from: 2, to: 2.5, reason: "test")],
-                                    inputs: flatInputs(), now: at(22, 5))
-        XCTAssertEqual(records.count, 1)
-        XCTAssertTrue(records[0].accepted, records[0].verdict)
-        XCTAssertTrue(records[0].appliedToGhostOnly)
+        let record = try XCTUnwrap(adopt(store, "preBolusShare", 0.3, 0.4, now: at(22, 5)))
+        XCTAssertTrue(record.accepted)
+        XCTAssertFalse(record.appliedToGhostOnly)
         XCTAssertEqual(store.current.version, 2)
-        XCTAssertEqual(store.current.riseSlope, 2.5)
+        XCTAssertEqual(store.current.preBolusShare, 0.4)
         XCTAssertEqual(store.versions.map(\.version), [1, 2])
     }
 
-    func testFrozenOrOutOfBoundsProposalsAreRejectedAndNotApplied() throws {
+    func testFrozenOrOutOfBoundsChangesAreNeverWritten() throws {
         let store = AlgorithmSettingsStore(fileURL: try temporaryDirectory().appendingPathComponent("a.json"))
-        let records = store.propose([
-            SettingChange(parameter: "maxPerDose", from: 1, to: 3, reason: "sécurité"),
-            SettingChange(parameter: "noMealFloor", from: 100, to: 80, reason: "sécurité"),
-            SettingChange(parameter: "totalShare", from: 0.8, to: 0.95, reason: "hors bornes"),
-            SettingChange(parameter: "preBolusShare", from: 0.25, to: 0.35, reason: "ancienne valeur fausse"),
-        ], inputs: flatInputs(), now: at(22, 5))
-        XCTAssertEqual(records.count, 4)
-        XCTAssertTrue(records.allSatisfy { !$0.accepted && $0.rejected.count == 1 })
+        XCTAssertNil(adopt(store, "maxPerDose", 1, 3))
+        XCTAssertNil(adopt(store, "noMealFloor", 100, 80))
+        XCTAssertNil(adopt(store, "totalShare", 0.8, 0.95))
+        XCTAssertNil(adopt(store, "preBolusShare", 0.25, 0.35))
         XCTAssertEqual(store.current, .default)
-        XCTAssertEqual(store.history.count, 4, "chaque refus reste visible dans l'historique")
+        XCTAssertTrue(store.history.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
     }
 
     func testRollbackCreatesNewVersionThroughApplying() throws {
         let store = AlgorithmSettingsStore(fileURL: try temporaryDirectory().appendingPathComponent("a.json"))
-        store.propose([SettingChange(parameter: "riseSlope", from: 2, to: 2.5, reason: "a")], inputs: flatInputs())
-        store.propose([SettingChange(parameter: "riseSlopeInWindow", from: 1.5, to: 2, reason: "b")], inputs: flatInputs())
+        // Un historique existant doit pouvoir être relu après le changement de critères du rejeu.
+        let historical = AlgorithmSettings(version: 3, riseSlope: 2.5, riseSlopeInWindow: 2)
+        let older = SettingsVersionRecord(date: at(22, 0), origin: .claude, fromVersion: 2,
+                                          changes: [], rejected: [], accepted: true,
+                                          verdict: "ancienne version", settings: historical)
+        let content = AlgorithmSettingsStore.FileContent(current: historical, history: [older])
+        try JSONEncoder().encode(content).write(to: store.fileURL)
         XCTAssertEqual(store.current.version, 3)
 
         let record = try XCTUnwrap(store.rollback(to: 1, now: at(23, 0)))
@@ -164,12 +179,6 @@ final class GhostTabTests: XCTestCase {
         XCTAssertEqual(store.current.version, 1)
     }
 
-    func testRollbackRefusedVersionIsNotOffered() throws {
-        let store = AlgorithmSettingsStore(fileURL: try temporaryDirectory().appendingPathComponent("a.json"))
-        store.propose([SettingChange(parameter: "maxPerHour", from: 3, to: 6, reason: "sécurité")], inputs: flatInputs())
-        XCTAssertEqual(store.versions.map(\.version), [1], "une proposition refusée n'est pas une version")
-    }
-
     func testRollbackChangesAreOnlyDifferences() {
         let (target, _) = AlgorithmSettings.applying(
             [SettingChange(parameter: "usualStartOffset.lunch", from: 0, to: -20, reason: "")], to: .default)
@@ -179,16 +188,15 @@ final class GhostTabTests: XCTestCase {
         XCTAssertEqual(changes.first?.to, -20)
     }
 
-    func testUnreadableSettingsFileIsSetAsideNotOverwritten() throws {
-        let dir = try temporaryDirectory()
-        let url = dir.appendingPathComponent("a.json")
+    func testUnreadableSettingsFileIsNeverOverwritten() throws {
+        let url = try temporaryDirectory().appendingPathComponent("a.json")
         try Data("pas du json".utf8).write(to: url)
         let store = AlgorithmSettingsStore(fileURL: url)
         XCTAssertEqual(store.current, .default)
-        store.propose([SettingChange(parameter: "riseSlope", from: 2, to: 2.5, reason: "a")], inputs: flatInputs())
-        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-        XCTAssertTrue(names.contains { $0.contains("illisible") }, "\(names)")
-        XCTAssertEqual(store.current.version, 2)
+        XCTAssertFalse(store.isReadable)
+        XCTAssertNil(adopt(store, "preBolusShare", 0.3, 0.4))
+        XCTAssertNil(store.rollback(to: 1))
+        XCTAssertEqual(try Data(contentsOf: url), Data("pas du json".utf8))
     }
 
     // MARK: Débrief enregistré
@@ -197,20 +205,83 @@ final class GhostTabTests: XCTestCase {
         let dir = try temporaryDirectory()
         let service = GhostDebriefService(directory: dir)
         let store = GhostInputStore(directory: dir)
-        for input in flatInputs() { store.append(input) }
+        for input in testMealInputs() { store.append(input) }
         let response = """
         Ce qui va : rien à signaler.
         ```json
-        {"changes":[{"parameter":"riseSlope","from":2,"to":2.5,"reason":"moins de fausses détections"},
+        {"changes":[{"parameter":"preBolusShare","from":0.3,"to":0.4,"reason":"moins de fausses détections"},
                     {"parameter":"maxPerDose","from":1,"to":2,"reason":"interdit"}]}
         ```
         """
         let record = service.record(response: response, day: at(12, 0), timeZone: paris, source: .pasted, now: at(22, 10))
         XCTAssertEqual(record.day, "2026-11-02")
         XCTAssertEqual(record.text, "Ce qui va : rien à signaler.")
-        XCTAssertEqual(record.proposals.map(\.accepted), [true, false])
-        XCTAssertEqual(service.settings.current.version, 2)
+        XCTAssertEqual(record.proposals.map(\.accepted), [false, false])
+        XCTAssertEqual(record.proposals.map { $0.queued == true }, [true, false])
+        XCTAssertEqual(service.settings.current, .default)
         XCTAssertEqual(service.debriefs.latest(day: "2026-11-02")?.id, record.id)
+    }
+
+    func testDebriefDoesNotWriteToPilotOrReadItsHistory() throws {
+        let dir = try temporaryDirectory()
+        let url = dir.appendingPathComponent("algorithm-settings.json")
+        let pilot = AlgorithmSettingsStore(fileURL: url)
+        XCTAssertNotNil(adopt(pilot, "totalShare", 0.8, 0.7))
+        let baseline = try Data(contentsOf: url)
+        let original = pilot.current
+        let lab = GhostDebriefService(directory: dir)
+        XCTAssertNotEqual(lab.settings.fileURL, url)
+        XCTAssertEqual(lab.settings.current, .default)
+        XCTAssertTrue(lab.settings.history.isEmpty)
+        let store = GhostInputStore(directory: dir)
+        for x in testMealInputs() { store.append(x) }
+        let response = """
+        Étude sur données fictives.
+        ```json
+        {"changes":[{"parameter":"preBolusShare","from":0.3,"to":0.4,"reason":"fixture"}]}
+        ```
+        """
+        let record = lab.record(response: response, day: at(12, 0), timeZone: paris, source: .pasted, now: at(22, 10))
+        XCTAssertEqual(record.proposals.map { $0.queued == true }, [true])
+        XCTAssertEqual(try Data(contentsOf: url), baseline)
+        XCTAssertEqual(AlgorithmSettingsStore(fileURL: url).current, original)
+        XCTAssertEqual(GhostDebriefService(directory: dir).settings.current, .default)
+    }
+
+    func testDebriefKeepsUnreadablePilotDataAndDoesNotRecycleVersionNumbers() throws {
+        for source in [DebriefRecord.Source.automatic, .manual, .pasted] {
+            let dir = try temporaryDirectory()
+            let url = dir.appendingPathComponent("algorithm-settings.json")
+            let bytes = Data("invalid".utf8)
+            try bytes.write(to: url)
+            let lab = GhostDebriefService(directory: dir)
+            let inputs = GhostInputStore(directory: dir)
+            for x in testMealInputs() { inputs.append(x) }
+            let response = """
+            Essai.
+            ```json
+            {"changes":[{"parameter":"preBolusShare","from":0.3,"to":0.4,"reason":"fixture"}]}
+            ```
+            """
+            let record = lab.record(response: response, day: at(12, 0), timeZone: paris, source: source)
+            XCTAssertEqual(record.proposals.map { $0.queued == true }, [true])
+            let report = lab.exportMarkdown(day: at(12, 0), timeZone: paris)
+            XCTAssertTrue(report.contains("Réglages en service du moteur (v1"))
+            XCTAssertTrue(report.contains("liste d'attente"))
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
+    }
+
+    func testDebriefNeverCreatesMissingPilotFile() throws {
+        let dir = try temporaryDirectory()
+        let lab = GhostDebriefService(directory: dir)
+        let response = """
+        ```json
+        {"changes":[{"parameter":"preBolusShare","from":0.3,"to":0.4,"reason":"fixture"}]}
+        ```
+        """
+        _ = lab.record(response: response, day: at(12, 0), timeZone: paris, source: .pasted, now: at(22, 10))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("algorithm-settings.json").path))
     }
 
     // MARK: Données du jour
@@ -345,5 +416,24 @@ final class GhostTabTests: XCTestCase {
         XCTAssertThrowsError(try ClaudeDebriefClient.parse(openAICoupee, provider: .openAI).get())
         let refus = Data(#"{"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"non"}]}]}"#.utf8)
         XCTAssertThrowsError(try ClaudeDebriefClient.parse(refus, provider: .openAI).get())
+    }
+}
+
+extension GhostTabTests {
+    func testReadOnlyPilotNeverInventsASavedValue() throws {
+        let dir = try temporaryDirectory()
+        let service = GhostDebriefService(directory: dir)
+        let file = dir.appendingPathComponent("algorithm-settings.json")
+        XCTAssertNil(service.savedPilotSettings)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try Data("illisible".utf8).write(to: file)
+        XCTAssertNil(service.savedPilotSettings)
+        let pilot = AlgorithmSettings(version: 9, usualStartOffsets: ["lunch": 15])
+        let content = AlgorithmSettingsStore.FileContent(current: pilot, history: [])
+        let bytes = try JSONEncoder().encode(content)
+        try bytes.write(to: file)
+        XCTAssertEqual(service.savedPilotSettings, pilot)
+        XCTAssertEqual(service.settings.current, .default)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
     }
 }

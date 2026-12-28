@@ -58,6 +58,21 @@ final class EnteredMealDelivery {
         get { UserDefaults.standard.string(forKey: secondMealIDKey).flatMap(UUID.init(uuidString:)) }
         set { UserDefaults.standard.set(newValue?.uuidString, forKey: secondMealIDKey) }
     }
+    /// V104 : repas dont le bolus duo ou carré est en train d'être lancé. Clé à part de `Pending` : une V103 réinstallée
+    /// reprendrait un `Pending` en envoyant toute la dose d'un coup.
+    private static let splitLaunchKey = "glucoprot.enteredMeal.splitLaunch"
+    static var splitLaunch: UUID? {
+        get { UserDefaults.standard.string(forKey: splitLaunchKey).flatMap(UUID.init(uuidString:)) }
+        set { UserDefaults.standard.set(newValue?.uuidString, forKey: splitLaunchKey) }
+    }
+    @ObservationIgnored var splitLaunchRunning = false
+    /// V104 : second repas dont l'écran Bolus est ouvert. App fermée pendant ce temps : ses glucides restaient retenus pour toujours.
+    private static let secondMealScreenKey = "glucoprot.enteredMeal.secondMealScreen"
+    static var secondMealScreen: UUID? {
+        get { UserDefaults.standard.string(forKey: secondMealScreenKey).flatMap(UUID.init(uuidString:)) }
+        set { UserDefaults.standard.set(newValue?.uuidString, forKey: secondMealScreenKey) }
+    }
+    @ObservationIgnored private var secondMealScreenOpen = false
     @ObservationIgnored private var secondMealTask: Task<Void, Never>?
     @ObservationIgnored private var pendingMealID: UUID?
     @ObservationIgnored private weak var storeRef: Store?
@@ -168,6 +183,10 @@ final class EnteredMealDelivery {
         secondMeal = nil
         if yes {
             // Chemin actuel inchangé : la dose passe par l'écran Bolus (Face ID), le repas reste inscrit.
+            if action != nil {
+                Self.secondMealScreen = Self.secondMealID
+                secondMealScreenOpen = true
+            }
             Self.secondMealDeadline = nil
             Self.secondMealID = nil
             secondMealTask?.cancel()
@@ -181,6 +200,25 @@ final class EnteredMealDelivery {
     /// Relancement de l'app : une demande persistée est reprise si elle a moins de 90 s, sinon rien ne part.
     func resumePending(bridge: GlucoprotLoopBridge, store: Store) {
         bridgeRef = bridge
+        // V104 : app fermée pendant le lancement d'un duo ou d'un carré. `didBecomeActive` peut aussi tomber pendant un
+        // lancement en cours : on n'y touche pas.
+        if !splitLaunchRunning, let id = Self.splitLaunch {
+            Self.splitLaunch = nil
+            if store.meals.contains(where: { $0.id == id }) {
+                store.markLoopDoseCancelled(id)
+                message = "L'app a été fermée pendant le lancement du bolus duo ou carré : rien de plus ne partira. Vérifie la dose partie avant d'en refaire une."
+                Task { @MainActor in await Glucoprot.shared?.importMealsNow() }
+            }
+        }
+        // V104 : app fermée pendant l'écran Bolus du second repas. La reprise retrouve les glucides déjà écrits, sinon les écrit.
+        if !secondMealScreenOpen, let id = Self.secondMealScreen {
+            Self.secondMealScreen = nil
+            if store.meals.contains(where: { $0.id == id }) {
+                store.markLoopDoseCancelled(id)
+                message = "L'app a été fermée pendant l'écran Bolus du second repas. Glucides enregistrés dans Loop ; vérifie la dose partie avant d'en refaire une."
+                Task { @MainActor in await Glucoprot.shared?.importMealsNow() }
+            }
+        }
         // Second repas laissé sans réponse : échéance relue (l'app a pu être fermée), sinon minuteur réarmé.
         if let deadline = Self.secondMealDeadline, let id = Self.secondMealID {
             storeRef = store
@@ -274,8 +312,10 @@ final class EnteredMealDelivery {
                     // Relance de l'app après une admission par Loop : la demande renvoyée est « déjà traitée ». La dose est
                     // donc partie (ou en cours) : jamais « aucune insuline envoyée », et les glucides doivent partir
                     // (revue de sécurité du 06/12/2026).
-                    let alreadyAdmitted = !ok && (text == EnteredMealPolicy.alreadyHandledText
-                                                  || bridge.enteredMealDelivered(requestID: meal.id) != nil)
+                    // (V104) Sauf pour un duo ou carré déjà lancé : la dose créditée est la sienne, le motif reste affiché.
+                    let splitTaken = EnteredMealPolicy.isSplitAlreadyTaken(text)
+                    let alreadyAdmitted = !ok && !splitTaken && (text == EnteredMealPolicy.alreadyHandledText
+                                                                 || bridge.enteredMealDelivered(requestID: meal.id) != nil)
                     if ok || alreadyAdmitted {
                         message = ok ? text : "Dose déjà prise en charge par Loop : la notification de Loop confirme l'envoi."
                         if wasHeld { Self.held = nil; return }   // dose recalculée admise : glucides déjà dans Loop
@@ -292,17 +332,25 @@ final class EnteredMealDelivery {
                     let asksSecond = EnteredMealPolicy.decide(mode: .closed, activeEpisode: false, cumulativeNetUnits: units,
                                                               alreadySent: 0, refusal: text) == .secondMeal
                     resolveNoDose(asksSecond ? .secondMealAsked : .refused, mealID: meal.id, store: store, reason: text)
+                    // (V104) Ce que la pompe a déjà confirmé du duo ou du carré revient tout de suite sur le repas.
+                    if splitTaken { store.attachEnteredMealDeliveries(bridge: bridge) }
                     if asksSecond {
                         message = text
                         secondMeal = {
                             // Les glucides n'ont jamais été envoyés : l'écran Bolus les enregistre avec la dose (Face ID),
                             // dose imposée telle quelle.
                             bridge.presentSecondMealBolus(carbs: carbs, bolus: units, date: meal.date, foodType: foodType) { dose, carbID in
+                                self.secondMealScreenOpen = false
+                                Self.secondMealScreen = nil
                                 let recorded = EnteredMealCarbs.settleSecondMealBolus(mealID: meal.id, dose: dose, carbID: carbID,
                                                                                       meals: &store.meals)
                                 if dose == nil || carbID == nil {
+                                    // (V104) Duo ou carré lancé depuis cet écran, fermé sans enregistrer : c'est la dose de ce repas.
+                                    if dose == nil, let covered = bridge.mealCoveredBySplitBolus(carbs: carbs, mealID: meal.id) {
+                                        self.message = EnteredMealPolicy.noInsulinText(reason: covered)
+                                        store.attachEnteredMealDeliveries(bridge: bridge)
+                                    } else if !recorded { self.message = EnteredMealPolicy.noInsulinCarbsInLoopText }
                                     // Glucides envoyés une fois par la reprise (bolus 0), qui retrouve une entrée déjà créée.
-                                    if !recorded { self.message = EnteredMealPolicy.noInsulinCarbsInLoopText }
                                     Task { @MainActor in await Glucoprot.shared?.importMealsNow() }
                                 }
                             }

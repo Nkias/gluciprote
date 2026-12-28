@@ -109,6 +109,12 @@ public enum CareReportFiguresBuilder {
         calendar.timeZone = timeZone
         let liveCuts = cuts.filter { $0.endReason != .cancelled }
 
+        let visible = checks.filter { entry in
+            guard entry.discrepancy.blocksCorrection, let id = entry.discrepancy.loopDoseID,
+                  entry.appliedAt == nil, entry.resolvedByMatchAt == nil,
+                  let newer = PumpCheckEntry.latestReading(for: id, in: checks) else { return true }
+            return newer.discrepancy.blocksCorrection || newer.detectedAt < entry.detectedAt
+        }
         var days: [CareReportDayFigures] = []
         var dayStart = calendar.startOfDay(for: from)
         while dayStart < to {
@@ -134,7 +140,9 @@ public enum CareReportFiguresBuilder {
                totals.total > 0 || totals.pumpTotal != nil || totals.complete {
                 pump = totals
             }
-            let dayChecks = checks.filter { $0.discrepancy.start >= dayStart && $0.discrepancy.start < dayEnd }
+            let dayChecks = visible.filter {
+                $0.discrepancy.start >= max(from, dayStart) && $0.discrepancy.start < min(to, dayEnd)
+            }
             let corrected = dayChecks.filter { $0.status == .corrected || ($0.status == .confirmed && $0.appliedAt != nil) }
 
             let meals = announced.filter { $0.date >= dayStart && $0.date < dayEnd }
@@ -153,9 +161,9 @@ public enum CareReportFiguresBuilder {
             .sorted { $0.start < $1.start }
             .map { (start: $0.start, end: $0.end, reason: reasonText($0)) }
 
-        let discrepancyLines = checks.filter { $0.discrepancy.start >= from && $0.discrepancy.start < to }
+        let discrepancyLines = visible.filter { $0.discrepancy.start >= from && $0.discrepancy.start < to }
             .sorted { $0.discrepancy.start < $1.discrepancy.start }
-            .map { "\(dayText($0.discrepancy.start, timeZone)) : \($0.noticeText)" }
+            .map { "\(dayText($0.discrepancy.start, timeZone)) : \($0.displayNotice)" }
 
         let pilotPeriods = pilot.compactMap { period -> PilotLog.Period? in
             let low = max(period.start, from), high = min(period.end, to)

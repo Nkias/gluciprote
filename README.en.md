@@ -23,7 +23,7 @@ results, at [cheu.myspheremedia.com/gluciprote](https://cheu.myspheremedia.com/g
 > - An AI can be wrong. It explains and suggests; it never replaces your care team.
 > - Always keep a way to measure and correct without the app (pen, glucose meter).
 > - Before installing or updating, read the usage warnings and known limits of the release in the
->   [changelog](CHANGELOG.md) (in French). Version 1.4.0 changes insulin calculation and delivery rules.
+>   [changelog](CHANGELOG.md) (in French). Version 1.5.0 changes insulin calculation and delivery rules.
 > - **We do not distribute any compiled app**: no App Store, no public TestFlight. This repository contains
 >   source code only.
 
@@ -37,6 +37,8 @@ results, at [cheu.myspheremedia.com/gluciprote](https://cheu.myspheremedia.com/g
   to 6 a.m.). Every delivery is notified and logged.
 - Loop can still adjust **basal** (temporary basals, reductions and suspensions). Automatic basal increases are
   forbidden at night, from midnight to 6 am.
+- **Frozen algorithm settings (since 1.5.0)**: the evening review suggests a change, the person applies it with Face ID,
+  one change per 7-day period at most. Read the known limits of the release first.
 - Changing the loop mode or the algorithm that drives the pump requires Face ID whenever the chosen mode is
   not open loop, even during a sensor failure.
 - These rules live in `LoopV4Kit` and in the patches under `gluciprote/patches/`. Read them before relying on them.
@@ -50,6 +52,10 @@ results, at [cheu.myspheremedia.com/gluciprote](https://cheu.myspheremedia.com/g
   (Gluciprote delivers on its own, under locks).
 - **A Libre sensor** (through LibreLinkUp) and **a Medtrum pump** (thanks to
   [MedtrumKit](https://github.com/jbr7rr/MedtrumKit)).
+- **Boluses in two parts ("duo") or over a period ("carré")** from the meal screen, with Face ID.
+- **A dashboard**: carbohydrates covered by active insulin, carbohydrates still active, forecast.
+- **An alert messages page** that gathers every message from the app.
+- **Follow-up over 14, 30 and 90 days**, with data quality, an incident log and lab results.
 - **Reports for your medical team**: charts, PDF, text written by an AI.
 - **Optional**: sleep apnea tracking with myAir (ResMed), see below.
 
@@ -64,6 +70,10 @@ for your own usage. No Gluciprote server is involved.
 2. In the app: **Configuration › Intelligence artificielle**. Pick the provider, paste the key and tap
    **Tester la clé** (the test costs nothing).
 3. Pick the model level: "Précis" (accurate) or "Rapide" (fast).
+
+**Evening review**: as soon as a key is saved, a summary of the day (glucose, meals, insulin, loop decisions and your
+first name if set) is sent automatically to the provider of that key, once a day after 10 pm. Without a saved key,
+nothing is sent.
 
 **A Claude, ChatGPT or Codex subscription does not include an API key.** The API is billed separately, by
 usage, on the provider's developer account. The key is stored in the **iOS Keychain** and is never written to
@@ -132,7 +142,7 @@ where to find them. Without them, myAir stays off and the rest of the app works.
 |---|---|
 | `GlucoprotKit/` | The app: meals, foods, forecast, reports, AI |
 | `LoopV4Kit/` | Loop algorithms and safety checks, with their tests |
-| `gluciprote/` | Patches for Loop, scripts, oref0 test bench, ghost report |
+| `gluciprote/` | Patches for Loop, scripts, archive reader, oref0 test bench, ghost report |
 | `fastlane/`, `.github/` | Browser build |
 
 ## Contributing, security, license

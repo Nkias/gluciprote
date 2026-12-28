@@ -62,6 +62,8 @@ struct DashboardView: View {
     @ViewBuilder
     private var loopComposition: some View {
         DashboardNowSection(live: live)
+        // V106 lotDF
+        DashboardCoverageSection(live: live)
         DashboardForecastSection(live: live)
         DashboardSummarySection(period: period, deliveries: periodDeliveries, now: periodNow)
         DashboardGoalsSection(period: period, now: periodNow)

@@ -102,7 +102,9 @@ let final = MealDetectorBench.calibrate(dataset, start: allStart, end: allEnd, s
 let finalLambda = calibrateLambda(base: final.settings, start: allStart, end: allEnd)
 var finalSettings = final.settings
 finalSettings.habitsLambda = finalLambda
-let settingsFile = MealDetectorSettings(version: 2, base: finalSettings, validated: false, calibratedAt: Date())
+// V106 : le fichier calibré emporte la comparaison des jours d'essai, que l'écran affiche avant la validation.
+let settingsFile = MealDetectorSettings(version: 2, base: finalSettings, validated: false, calibratedAt: Date(),
+                                        comparison: MealDetectorComparison(ranking: ranking))
 try settingsFile.save(to: outDir.appendingPathComponent("meal-detector-settings.json"))
 
 // 3. Rapport : classement (agrégats seulement) et détections datées (hors Git).

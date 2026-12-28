@@ -10,8 +10,8 @@ import UserNotifications
 // - débriefs du soir enregistrés (texte de Claude, corrections et verdicts) ;
 // - notification sans son à 22 h (statistiques locales) ;
 // - envoi du rapport à Claude avec la clé que Gluciprote range dans le trousseau (prénom seulement).
-// Une correction acceptée ne s'applique qu'au fantôme : ni semi-fermé ni fermé n'existent encore. Rien ici ne
-// peut envoyer d'insuline.
+// V106 (lot Q) : le débrief propose seulement. Une correction que le rejeu accepte attend une décision dans la
+// liste d'attente (`SettingsChangeCenter`) et aucun réglage n'est écrit ici. Rien ici ne peut envoyer d'insuline.
 
 // MARK: - Réglages enregistrés
 
@@ -39,7 +39,8 @@ public struct SettingsVersionRecord: Codable, Equatable, Sendable, Identifiable 
     public var settings: AlgorithmSettings
     /// Retour arrière : version dont les valeurs sont reprises.
     public var rollbackTarget: Int?
-    /// Toujours vrai pour l'instant : la correction ne vaut que pour le fantôme.
+    /// Vrai pour une adoption de l'ancien bilan (jusqu'à la R11). Faux pour une décision ou un retour arrière de
+    /// la V106, écrits par `SettingsChangeCenter`.
     public var appliedToGhostOnly: Bool
     public var currentTimeInRange: Double?
     public var candidateTimeInRange: Double?
@@ -49,12 +50,15 @@ public struct SettingsVersionRecord: Codable, Equatable, Sendable, Identifiable 
     public var changedLoops: Int?
     /// Insuline du fantôme en plus (négatif : en moins) au rejeu, en U ; nil : non mesuré.
     public var extraGhostUnits: Double?
+    /// V106 : proposition du bilan mise en liste d'attente (jamais adoptée par lui). nil : entrée plus ancienne ou refusée.
+    public var queued: Bool?
 
     public init(id: UUID = UUID(), date: Date, origin: Origin, fromVersion: Int, changes: [SettingChange],
                 rejected: [SettingChange], accepted: Bool, verdict: String, settings: AlgorithmSettings,
                 rollbackTarget: Int? = nil, appliedToGhostOnly: Bool = true, currentTimeInRange: Double? = nil,
                 candidateTimeInRange: Double? = nil, minimumSimulated: Double? = nil, changedLoops: Int? = nil,
-                extraGhostUnits: Double? = nil) {
+                extraGhostUnits: Double? = nil, queued: Bool? = nil) {
+        self.queued = queued
         self.id = id
         self.date = date
         self.origin = origin
@@ -74,9 +78,10 @@ public struct SettingsVersionRecord: Codable, Equatable, Sendable, Identifiable 
     }
 }
 
-/// `<dossier du journal>/algorithm-settings.json` : réglages en vigueur du fantôme et historique.
-/// Fichier absent ou illisible : réglages d'origine (version 1), toujours dans les bornes. Un fichier illisible
-/// est mis de côté avant d'être réécrit, jamais écrasé sans copie.
+/// Le chemin par défaut est celui du moteur. V106 : seul `SettingsChangeCenter` écrit ce fichier, sur décision
+/// ou pour un retour arrière. L'ancien fichier du débrief est une archive que plus rien n'écrit.
+/// Fichier absent ou illisible : réglages d'origine (version 1), toujours dans les bornes. V106 : un fichier
+/// illisible n'est jamais réécrit.
 public final class AlgorithmSettingsStore: @unchecked Sendable {
     public static var defaultURL: URL {
         GhostJournal.journalURL.deletingLastPathComponent().appendingPathComponent("algorithm-settings.json")
@@ -98,7 +103,10 @@ public final class AlgorithmSettingsStore: @unchecked Sendable {
         self.fileURL = fileURL
     }
 
-    /// Réglages en vigueur pour le fantôme (lecture seule ; d'origine si le fichier manque ou est illisible).
+    /// Lit les valeurs et leur historique dans la même révision, sans écrire ni migrer de réglage.
+    fileprivate var snapshot: FileContent { lock.withLock { read().content } }
+
+    /// Réglages de ce magasin, ou valeurs d’origine si le fichier manque ou est illisible.
     public var current: AlgorithmSettings { lock.withLock { read().content.current } }
     /// Propositions et retours arrière, du plus ancien au plus récent.
     public var history: [SettingsVersionRecord] { lock.withLock { read().content.history } }
@@ -115,58 +123,53 @@ public final class AlgorithmSettingsStore: @unchecked Sendable {
         return byVersion.keys.sorted().compactMap { byVersion[$0] }
     }
 
-    /// Corrections proposées (par Claude) : chacune passe par `applying` (bornes, sécurités refusées) puis par le
-    /// rejeu sur 14 jours avec les réglages du moment ; adoptée par le fantôme seulement si le rejeu l'accepte.
-    /// Les corrections sont essayées une à une, chacune à partir du résultat de la précédente.
+    /// Faux : le fichier existe mais ne peut pas être décodé (les valeurs rendues sont celles d'origine).
+    public var isReadable: Bool { lock.withLock { read().raw == nil } }
+
+    /// Écrit un seul changement (V106). Réservé à `SettingsChangeCenter` : décision ou retour arrière.
+    /// nil : valeur refusée par `applying`, fichier illisible ou écriture impossible.
     @discardableResult
-    public func propose(_ changes: [SettingChange], inputs: [GhostInput], skippedDays: [String] = [],
-                        now: Date = Date()) -> [SettingsVersionRecord] {
+    func apply(_ change: SettingChange, origin: SettingsVersionRecord.Origin, verdict: String,
+               ghostOnly: Bool = false, id: UUID = UUID(), now: Date = Date()) -> SettingsVersionRecord? {
         lock.withLock {
             let (loaded, raw) = read()
             var content = loaded
-            var records: [SettingsVersionRecord] = []
-            for change in changes {
-                let before = content.current
-                let verdict = DailyDebrief.replay(changes: [change], settings: before, journalInputs: inputs,
-                                                  skippedDays: skippedDays)
-                let record = SettingsVersionRecord(
-                    date: now, origin: .claude, fromVersion: before.version, changes: [change],
-                    rejected: verdict.rejected, accepted: verdict.accepted,
-                    verdict: verdict.rejected.isEmpty ? verdict.reason
-                        : "refusée : paramètre gelé, inconnu, hors bornes ou ancienne valeur différente",
-                    settings: verdict.settings, currentTimeInRange: verdict.currentTimeInRange,
-                    candidateTimeInRange: verdict.candidateTimeInRange, minimumSimulated: verdict.minimumSimulated,
-                    changedLoops: verdict.changedLoops,
-                    extraGhostUnits: verdict.changedLoops != nil ? verdict.extraGhostUnits : nil)
-                if verdict.accepted { content.current = verdict.settings }
-                content.history.append(record)
-                records.append(record)
-            }
-            if !records.isEmpty { write(content, replacing: raw) }
-            return records
+            guard raw == nil, abs(change.to - change.from) > 1e-9 else { return nil }
+            let (result, rejected) = AlgorithmSettings.applying([change], to: content.current)
+            guard rejected.isEmpty, result.version != content.current.version else { return nil }
+            let record = SettingsVersionRecord(
+                id: id, date: now, origin: origin, fromVersion: content.current.version, changes: [change],
+                rejected: [], accepted: true, verdict: verdict, settings: result, appliedToGhostOnly: ghostOnly)
+            content.current = result
+            content.history.append(record)
+            write(content, replacing: nil)
+            return read().content.current == result ? record : nil
         }
     }
 
     /// Retour aux valeurs d'une version précédente : nouvelle version (numéro suivant), obtenue par
     /// `applying` à partir des réglages en vigueur. `nil` si la version est inconnue ou identique.
+    /// Réservé à `SettingsChangeCenter` (V106). `verdict` : raison notée dans l'historique (retour demandé ou
+    /// automatique). Un fichier illisible n'est jamais réécrit : `nil`.
     @discardableResult
-    public func rollback(to version: Int, now: Date = Date()) -> SettingsVersionRecord? {
+    func rollback(to version: Int, verdict: String? = nil, now: Date = Date()) -> SettingsVersionRecord? {
         lock.withLock {
             let (content0, raw) = read()
             var content = content0
-            guard version != content.current.version,
+            guard raw == nil, version != content.current.version,
                   let target = Self.versions(content).first(where: { $0.version == version }) else { return nil }
             let changes = Self.rollbackChanges(from: content.current, to: target)
             guard !changes.isEmpty else { return nil }
             let (result, rejected) = AlgorithmSettings.applying(changes, to: content.current)
             let accepted = result.version != content.current.version
-            let record = SettingsVersionRecord(
+            var record = SettingsVersionRecord(
                 date: now, origin: .rollback, fromVersion: content.current.version, changes: changes,
                 rejected: rejected, accepted: accepted,
-                verdict: accepted ? "retour aux valeurs de la version \(version)" + (rejected.isEmpty ? "" : " (en partie)")
+                verdict: accepted ? (verdict ?? "retour aux valeurs de la version \(version)") + (rejected.isEmpty ? "" : " (en partie)")
                     : "retour refusé : valeurs hors bornes",
                 settings: result, rollbackTarget: version)
             if accepted { content.current = result }
+            record.appliedToGhostOnly = false
             content.history.append(record)
             write(content, replacing: raw)
             return record
@@ -602,7 +605,22 @@ public final class GhostDebriefService: @unchecked Sendable {
     public static let shared = GhostDebriefService()
 
     public let journalURL: URL
+    /// Ancien magasin d'essai du débrief (archive). V106 : plus rien ne l'écrit.
     public let settings: AlgorithmSettingsStore
+    /// Les décisions historiques référencent les versions du moteur, jamais les numéros du débrief.
+    /// Ne présente jamais les valeurs de repli comme une lecture du pilote.
+    var savedPilotSettings: AlgorithmSettings? {
+        let url = journalURL.deletingLastPathComponent().appendingPathComponent("algorithm-settings.json")
+        guard let data = try? Data(contentsOf: url),
+              let saved = try? JSONDecoder().decode(AlgorithmSettingsStore.FileContent.self, from: data),
+              saved.format == 1 else { return nil }
+        return saved.current
+    }
+
+    private var recordedSettings: AlgorithmSettingsStore.FileContent {
+        let url = journalURL.deletingLastPathComponent().appendingPathComponent("algorithm-settings.json")
+        return AlgorithmSettingsStore(fileURL: url).snapshot
+    }
     public let debriefs: DebriefStore
     public let proposalsURL: URL
     public let vacations: VacationStore
@@ -615,7 +633,8 @@ public final class GhostDebriefService: @unchecked Sendable {
     public init(directory: URL? = nil) {
         let dir = directory ?? GhostJournal.journalURL.deletingLastPathComponent()
         journalURL = dir.appendingPathComponent("ghost-journal.json")
-        settings = AlgorithmSettingsStore(fileURL: dir.appendingPathComponent("algorithm-settings.json"))
+        // Les réglages du pilote restent intacts. Pas de copie entre les deux espaces.
+        settings = AlgorithmSettingsStore(fileURL: dir.appendingPathComponent("debrief-settings.json"))
         debriefs = DebriefStore(fileURL: dir.appendingPathComponent("debriefs.json"))
         proposalsURL = dir.appendingPathComponent("temp-basal-proposals.json")
         vacations = VacationStore(fileURL: dir.appendingPathComponent("vacations.json"))
@@ -656,13 +675,14 @@ public final class GhostDebriefService: @unchecked Sendable {
                         now: Date = Date()) -> (system: String, user: String) {
         let j = journal ?? self.journal()
         let (stats, reviews) = self.stats(day: day, timeZone: timeZone, journal: j)
+        let recorded = recordedSettings
         let diagnostics = DebriefDiagnostics.compute(day: day, timeZone: timeZone, journal: j,
                                                      inputs: inputs(around: day, timeZone: timeZone),
-                                                     settings: settings.current, versions: settings.versions,
-                                                     history: settings.history, now: now,
+                                                     settings: recorded.current, versions: AlgorithmSettingsStore.versions(recorded),
+                                                     history: proposalHistory, now: now,
                                                      insulinEntries: insulinEntries(for: day))
-        return DailyDebrief.claudeRequest(stats: stats, reviews: reviews, settings: settings.current,
-                                          history: settings.versions, diagnostics: diagnostics)
+        return DailyDebrief.claudeRequest(stats: stats, reviews: reviews, settings: recorded.current,
+                                          history: AlgorithmSettingsStore.versions(recorded), diagnostics: diagnostics)
     }
 
     /// Entrées des boucles de la veille au lendemain du jour (repas compris), pour le diagnostic du débrief.
@@ -673,8 +693,8 @@ public final class GhostDebriefService: @unchecked Sendable {
         return GhostInputStore(directory: journalURL.deletingLastPathComponent()).load(days: days).inputs
     }
 
-    /// Lit la réponse de Claude, fait passer chaque correction par les bornes puis le rejeu sur 14 jours,
-    /// applique au fantôme celles qui passent, et enregistre le débrief.
+    /// Lit la réponse de Claude, fait passer chaque correction par les bornes puis le rejeu sur 14 jours, met en
+    /// liste d'attente celles que le rejeu accepte et enregistre le débrief. Aucun réglage n'est modifié.
     @discardableResult
     public func record(response: String, day: Date, timeZone: TimeZone, source: DebriefRecord.Source,
                        now: Date = Date()) -> DebriefRecord {
@@ -683,12 +703,49 @@ public final class GhostDebriefService: @unchecked Sendable {
         if !changes.isEmpty {
             let store = GhostInputStore(directory: journalURL.deletingLastPathComponent())
             let (inputs, unreadable) = store.load(lastDays: GhostReconstruction.days)
-            proposals = settings.propose(changes, inputs: inputs, skippedDays: unreadable, now: now)
+            proposals = queue(changes, inputs: inputs, skippedDays: unreadable, now: now)
         }
         let record = DebriefRecord(day: DebriefSchedule.dayName(day, timeZone: timeZone), createdAt: now,
                                    source: source, text: text, proposals: proposals)
         debriefs.append(record)
         return record
+    }
+
+    /// V106 (lot Q) : le bilan propose seulement. Chaque correction est rejouée seule, à partir des réglages en
+    /// service. Celle que le rejeu accepte entre en liste d'attente ; les refus automatiques du rejeu sont gardés
+    /// (hypo simulée, temps dans la cible en baisse, aucune dose changée, rejeu non concluant). Rien n'est écrit
+    /// dans les réglages.
+    private func queue(_ changes: [SettingChange], inputs: [GhostInput], skippedDays: [String],
+                       now: Date) -> [SettingsVersionRecord] {
+        let center = SettingsChangeCenter(directory: journalURL.deletingLastPathComponent())
+        let current = center.pilot.current
+        return changes.map { change in
+            let replay = DailyDebrief.replay(changes: [change], settings: current, journalInputs: inputs,
+                                             skippedDays: skippedDays)
+            let queued = replay.accepted && replay.rejected.isEmpty
+            if queued {
+                center.enqueue(SettingProposal(date: now, parameter: change.parameter, from: change.from,
+                                               to: change.to, reason: change.reason, replayNote: replay.reason))
+            }
+            let verdict = !replay.rejected.isEmpty
+                ? "refusée : paramètre gelé, inconnu, hors bornes ou ancienne valeur différente"
+                : (queued ? "en liste d'attente, à décider : " + replay.reason : replay.reason)
+            return SettingsVersionRecord(
+                date: now, origin: .claude, fromVersion: current.version, changes: [change],
+                rejected: replay.rejected, accepted: false, verdict: verdict, settings: replay.settings,
+                currentTimeInRange: replay.currentTimeInRange, candidateTimeInRange: replay.candidateTimeInRange,
+                minimumSimulated: replay.minimumSimulated, changedLoops: replay.changedLoops,
+                extraGhostUnits: replay.changedLoops != nil ? replay.extraGhostUnits : nil, queued: queued)
+        }
+    }
+
+    /// Corrections récentes, pour le diagnostic : ancienne archive du débrief et propositions des débriefs. Une
+    /// proposition de la R11 figure dans les deux : elle n'est comptée qu'une fois.
+    var proposalHistory: [SettingsVersionRecord] {
+        var seen = Set<UUID>()
+        return (settings.history + debriefs.records.flatMap(\.proposals))
+            .filter { seen.insert($0.id).inserted }
+            .sorted { $0.date < $1.date }
     }
 
     /// Envoie le rapport du jour à Claude et enregistre le résultat (ou l'erreur).
@@ -716,12 +773,15 @@ public final class GhostDebriefService: @unchecked Sendable {
     /// Ne lit jamais le trousseau : aucune clé dans le fichier, marche sans clé ni débrief réussi.
     public func exportMarkdown(day: Date, timeZone: TimeZone, journal: GhostJournal? = nil,
                                proposals: [ProposalEvent]? = nil, now: Date = Date()) -> String {
-        DebriefExport.markdown(DebriefExport.Input(
+        let recorded = recordedSettings
+        var input = DebriefExport.Input(
             day: day, timeZone: timeZone, journal: journal ?? self.journal(),
             proposals: proposals ?? ProposalLog(fileURL: proposalsURL).events,
-            settings: settings.current, versions: settings.versions, history: settings.history,
+            settings: recorded.current, versions: AlgorithmSettingsStore.versions(recorded), history: proposalHistory,
             debriefs: debriefs.records, actions: actions.all, inputs: inputs(around: day, timeZone: timeZone), now: now,
-            insulinEntries: insulinEntries(for: day)))
+            insulinEntries: insulinEntries(for: day))
+        input.recordedSettings = recorded
+        return DebriefExport.markdown(input)
     }
 
     /// À appeler après chaque boucle : recalcule la notification de 22 h (toutes les 30 min) et, après 22 h,

@@ -150,6 +150,7 @@ public struct DebriefDiagnostics: Encodable, Equatable, Sendable {
         public var date: String
         public var changes: String
         public var accepted: Bool
+        public var queued: Bool? = nil
         public var changedLoops: Int?
         public var extraGhostUnits: Double?
         /// Vrai si le rejeu est insensible (mesuré, ou déduit d'un temps dans la cible identique).

@@ -16,12 +16,17 @@ let package = Package(
     products: [
         .library(name: "LoopV4Kit", targets: ["LoopV4Kit"]),
         // Banc d'essai des détecteurs de repas, sur le Mac seulement (outils/meal-detect/meal-detect.sh).
-        .executable(name: "meal-detect-bench", targets: ["MealDetectBench"])
+        .executable(name: "meal-detect-bench", targets: ["MealDetectBench"]),
+        // Rejeu fidèle des corrections automatiques (lots A et B de la V106), sur le Mac seulement.
+        .executable(name: "rejeu", targets: ["Rejeu"])
     ],
     targets: [
         .target(name: "LoopV4Kit"),
+        .target(name: "RejeuKit", dependencies: ["LoopV4Kit"]),
+        .executableTarget(name: "Rejeu", dependencies: ["LoopV4Kit", "RejeuKit"]),
         .executableTarget(name: "MealDetectBench", dependencies: ["LoopV4Kit"]),
         .executableTarget(name: "MealDetectDiag", dependencies: ["LoopV4Kit"]),
-        .testTarget(name: "LoopV4KitTests", dependencies: ["LoopV4Kit"], resources: [.copy("Fixtures")])
+        .testTarget(name: "LoopV4KitTests", dependencies: ["LoopV4Kit"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "RejeuKitTests", dependencies: ["LoopV4Kit", "RejeuKit"])
     ]
 )

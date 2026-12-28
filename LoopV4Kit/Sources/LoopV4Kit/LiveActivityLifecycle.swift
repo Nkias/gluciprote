@@ -22,6 +22,19 @@ public enum LiveActivityLifecycle {
 
     public static let renewalAge: TimeInterval = 7 * 3600
 
+    /// (V104) Une glycémie est dite périmée 15 min après sa mesure.
+    public static let glucoseStaleDelay: TimeInterval = 15 * 60
+
+    /// (V104) Péremption d'une activité recréée. nil : activité terminée ou sans suivi, rien ne périme.
+    public static func staleDate(measuredAt: Date, ended: Bool, glucoseFree: Bool) -> Date? {
+        ended || glucoseFree ? nil : measuredAt.addingTimeInterval(glucoseStaleDelay)
+    }
+
+    /// (V104) Activité d'un lancement précédent à reprendre : une active, sinon une périmée (une mise à jour la ravive).
+    public static func resumeIndex(_ phases: [Phase]) -> Int? {
+        phases.firstIndex(of: .active) ?? phases.firstIndex(of: .stale)
+    }
+
     public static func decide(phase: Phase, age: TimeInterval, foreground: Bool) -> Decision {
         switch phase {
         case .active:

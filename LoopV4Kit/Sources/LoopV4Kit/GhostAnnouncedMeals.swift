@@ -26,7 +26,8 @@ public enum GhostAnnouncedMeals {
             guard !covered else { return nil }
             return MealRecord(date: entry.date, carbs: entry.carbs,
                               moment: KalmanCusumDetector.moment(at: entry.date, timeZone: timeZone),
-                              id: idPrefix + String(Int(entry.date.timeIntervalSince1970)))
+                              id: idPrefix + String(Int(entry.date.timeIntervalSince1970)),
+                              habitCarbs: entry.habitCarbs)
         }
     }
 

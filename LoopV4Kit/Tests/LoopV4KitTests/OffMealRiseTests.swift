@@ -181,3 +181,77 @@ final class OffMealRiseTests: XCTestCase {
         XCTAssertEqual(AutoMealDosing.next(e, glucose: up2, now: now, timeZone: paris), .send(5))
     }
 }
+
+extension OffMealRiseTests {
+    func testOffMealPilotRoutesOnlyTheClosedCustomStart() {
+        for pilot in AutomaticAlgorithm.allCases {
+            for mode in LoopMode.allCases {
+                let plan = decide(mode: mode, at: date(17))
+                let routed = OffMealRise.routed(plan, algorithm: pilot)
+                if mode != .closed {
+                    XCTAssertEqual(routed, .askSnack)
+                } else if pilot == .custom {
+                    guard case .startMeal = routed else { return XCTFail("Départ attendu pour le pilote sur mesure") }
+                } else {
+                    guard case .cannotStart(let why) = routed else { return XCTFail("Refus attendu") }
+                    XCTAssertTrue(why.contains(pilot.title))
+                }
+                XCTAssertEqual(OffMealRise.routed(decide(mode: mode, at: date(3)), algorithm: pilot), .nothing)
+                XCTAssertEqual(OffMealRise.routed(.cannotStart("déjà refusé"), algorithm: pilot), .cannotStart("déjà refusé"))
+            }
+        }
+    }
+
+    func testOffMealPilotRecheckedAfterRestartAndBeforeDispatch() throws {
+        let now = date(17)
+        var episode = AutoMealEpisode(moment: .dinner, mealTime: now, start: now, estimatedUnits: 1, baselineGlucose: 110)
+        episode.offMeal = true
+        var item = BolusProposal(date: now, kind: .enteredMeal, units: 1, glucose: 110, reason: "essai",
+                                 mode: .closed, simulated: true)
+        let decoder = JSONDecoder(), encoder = JSONEncoder()
+        let oldData = try encoder.encode(item)
+        XCTAssertNil(try decoder.decode(BolusProposal.self, from: oldData).requiresCustomMealPilot)
+        item.requiresCustomMealPilot = true
+        let restored = try decoder.decode(AutoMealEpisode.self, from: encoder.encode(episode))
+        let pending = try decoder.decode(BolusProposal.self, from: encoder.encode(item))
+        XCTAssertEqual(restored.offMeal, true)
+        XCTAssertEqual(pending.requiresCustomMealPilot, true)
+        for pilot in AutomaticAlgorithm.allCases {
+            for mode in LoopMode.allCases {
+                for required in [episode.offMeal, restored.offMeal, pending.requiresCustomMealPilot] {
+                    let why = OffMealRise.pilotMismatch(requiresCustom: required == true, algorithm: pilot, mode: mode)
+                    XCTAssertEqual(why == nil, pilot == .custom && mode == .closed)
+                }
+                XCTAssertNil(OffMealRise.pilotMismatch(requiresCustom: false, algorithm: pilot, mode: mode))
+            }
+        }
+    }
+}
+
+extension OffMealRiseTests {
+    func testOnlyAdmittedGesturesAreDistinctFromAutomaticParts() {
+        for pilot in AutomaticAlgorithm.allCases {
+            for mode in [LoopMode.semiClosed, .closed] {
+                for origin in [DoseOrigin.sendRemainder, .aboutToEat, .enteredMeal] {
+                    let required = OffMealRise.needsCustomPilot(detected: true, habitualReminder: false, resumed: true, origin: origin)
+                    XCTAssertFalse(required)
+                    XCTAssertNil(OffMealRise.pilotMismatch(requiresCustom: required, algorithm: pilot, mode: mode))
+                    XCTAssertTrue(OffMealRise.needsCustomPilot(detected: true, habitualReminder: false, resumed: false, origin: origin))
+                }
+            }
+        }
+        for origin in [nil, DoseOrigin.automaticMealPart, .automaticCorrection] {
+            XCTAssertTrue(OffMealRise.needsCustomPilot(detected: true, habitualReminder: false, resumed: true, origin: origin))
+            XCTAssertTrue(OffMealRise.needsCustomPilot(detected: false, habitualReminder: true, resumed: true, origin: origin))
+        }
+    }
+
+    func testRestoredReminderRetainsPilotRestriction() throws {
+        let now = date(17)
+        var meal = AutoMealEpisode(moment: .dinner, mealTime: now, start: now, estimatedUnits: 1, baselineGlucose: 110)
+        meal.habitualReminder = true
+        let restored = try JSONDecoder().decode(AutoMealEpisode.self, from: JSONEncoder().encode(meal))
+        XCTAssertEqual(restored.habitualReminder, true)
+        XCTAssertNil(restored.offMeal)
+    }
+}

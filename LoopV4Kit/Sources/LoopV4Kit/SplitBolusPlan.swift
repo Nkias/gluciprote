@@ -26,7 +26,7 @@ public struct SplitBolusSettings: Codable, Equatable, Sendable {
         SquareRule(minMinutes: 120, maxMinutes: 180, intervalMinutes: 15)
     ]
     public static let duoDurationRange = 30...180   // minutes
-    public static let squareDurationRange = 60...180   // minutes
+    public static let squareDurationRange = 45...180   // minutes (45 : V104)
     public static let intervalRange = 1...180          // minutes
 
     public var duoIntervalMinutes: Int
@@ -81,6 +81,8 @@ public struct SplitSend: Codable, Equatable, Sendable {
 
 public enum SplitSendDecision: Equatable, Sendable {
     case send
+    /// (V104) Tout permet l'envoi, sauf la prévision sous 70 : l'utilisateur doit la valider avec Face ID ou le code.
+    case askValidation
     case skip(SkipReason)
     case cancelRest(CancelReason)
 
@@ -91,8 +93,14 @@ public enum SplitSendDecision: Equatable, Sendable {
 public struct SplitBolusPlan: Codable, Equatable, Sendable {
     public static let pumpStepUnits = 0.05
     public static let minimumSendUnits = 0.05
-    /// En dessous de cette prévision minimale, le reste est annulé.
+    /// En dessous de cette prévision minimale, l'utilisateur valide ou le reste est annulé (V104).
     public static let forecastFloorMgdl = 70.0
+    /// (V104) La validation d'une prévision basse vaut pour les envois suivants, jusqu'à 5 mg/dL plus bas. Au-delà : nouvelle demande.
+    public static let acceptedForecastMargin = 5.0
+    public static func forecastFloor(accepted: Double?) -> Double {
+        guard let accepted, accepted.isFinite else { return forecastFloorMgdl }
+        return min(forecastFloorMgdl, accepted - acceptedForecastMargin)
+    }
     /// Une glycémie plus vieille que cela n'est plus « fraîche ».
     public static let freshGlucoseMinutes = 10.0
     /// Deux envois réels ne se rapprochent jamais de moins de la moitié de l'intervalle.
@@ -192,13 +200,16 @@ public struct SplitBolusPlan: Codable, Equatable, Sendable {
     }
 
     /// Décision juste avant l'envoi `index`. L'annulation passe avant le saut, le saut avant l'envoi.
+    /// `asksValidation` (V104) : prévision sous le plancher, la question est posée au lieu d'annuler, et seulement si l'envoi
+    /// pourrait partir tout de suite. `acceptedForecast` : prévision basse déjà validée.
     public func decision(index: Int, now: Date, pumpReachable: Bool, minForecastMgdl: Double?,
-                         glucoseDate: Date?) -> SplitSendDecision {
+                         glucoseDate: Date?, asksValidation: Bool = false, acceptedForecast: Double? = nil) -> SplitSendDecision {
         guard sends.indices.contains(index), sends[index].status == .pending else { return .skip(.notDue) }
         guard let glucoseDate else { return .cancelRest(.glucoseUnknown) }
         guard now.timeIntervalSince(glucoseDate) <= Self.freshGlucoseMinutes * 60 else { return .cancelRest(.glucoseStale) }
         guard let f = minForecastMgdl, f.isFinite else { return .cancelRest(.glucoseUnknown) }
-        if f < Self.forecastFloorMgdl { return .cancelRest(.forecastBelowFloor) }
+        let isLow = f < Self.forecastFloor(accepted: asksValidation ? acceptedForecast : nil)
+        if isLow, !asksValidation { return .cancelRest(.forecastBelowFloor) }
         let scheduled = sends[index].date
         if scheduled > now { return .skip(.notDue) }
         // Dernier envoi en attente : il se rattrape jusqu'à 30 min exactement après sa date, quel que soit l'intervalle du plan
@@ -216,7 +227,21 @@ public struct SplitBolusPlan: Codable, Equatable, Sendable {
             return .skip(.tooCloseToLastSend)
         }
         if !pumpReachable { return .skip(.pumpUnreachable) }
-        return .send
+        return isLow ? .askValidation : .send
+    }
+
+    /// (V104) Unités qui partiraient maintenant : envoi dû et retards regroupés (rattrapage). Mêmes règles que l'envoi réel, sur une
+    /// copie ; chaque tour reporte un envoi, la boucle est bornée. 0 : rien n'est dû.
+    public func unitsDue(now: Date) -> Double {
+        var copy = self
+        while let i = copy.nextDueIndex(now: now) {
+            switch copy.decision(index: i, now: now, pumpReachable: true, minForecastMgdl: Self.forecastFloorMgdl, glucoseDate: now) {
+            case .send, .askValidation: return copy.sends[i].units
+            case .skip: guard copy.postpone(index: i) else { return 0 }
+            case .cancelRest: return 0
+            }
+        }
+        return 0
     }
 
     /// « 1,35 U maintenant, 1,40 U à 15:02 » (duo) ; « 12 envois, un toutes les 7 min : 0,25 U maintenant, le dernier à 15:59 » (carré).

@@ -5,6 +5,9 @@ import os
 /// Clés de UserDefaults et du trousseau. Les valeurs ne changent jamais : les changer ferait perdre les données.
 enum StorageKeys {
     static let lastCompaction = "store.lastCompaction"
+    /// Export vers le Mac (V104) : dernier partage abouti, et début du décompte sans export.
+    static let lastExport = "glucoprot.export.lastSuccess"
+    static let exportTrackingSince = "glucoprot.export.trackingSince"
     static let sharedFileMerged = "store.shared.merged.2"
     static let weightsSeeded = "weights.seeded.3.15"
     static let foodsMigration32 = "foods.migration.3.2"

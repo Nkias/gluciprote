@@ -31,6 +31,9 @@ struct DashboardNowSection: View {
             if let card = loop?.splitBolusCard(now: live.now) {
                 card.listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
             }
+            if let card = loop?.reducedDoseCard(now: live.now) {
+                card.listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+            }
             pair(insulinTile, carbsTile)
             pair(injectionTile, injectionModeTile)
             pair(basalTile, basalModeTile)
@@ -194,7 +197,8 @@ struct DashboardNowSection: View {
         let device = live.device
         let loopText = device?.lastLoopCompleted.map { age($0) } ?? Self.dash
         let reservoir = device?.reservoirUnits.map { "\($0.fr(0)) U" } ?? Self.dash
-        return Text("Boucle : \(loopText) · Réservoir : \(reservoir) · Patch : \(wear(device?.pumpLifecyclePercent)) · Capteur : \(wear(device?.sensorLifecyclePercent))")
+        let patch = device?.patchDisplay?.text(at: live.now) ?? "indisponible"
+        return Text("Boucle : \(loopText) · Réservoir : \(reservoir) · Patch : \(patch) · Capteur : \(wear(device?.sensorLifecyclePercent))")
             .font(.footnote)
             .foregroundStyle(.secondary)
     }

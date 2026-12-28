@@ -40,6 +40,9 @@ public final class DeclaredRemovalLedger: @unchecked Sendable {
     /// Dose réglée (retirée, absente, jamais retirable, ou trois essais échoués) : plus d'essai ni d'alerte.
     public func isSettled(_ id: String) -> Bool { load()[id]?.settled == true }
 
+    /// Retrait abandonné après trois échecs (V104) : réglée ne suffit pas, une dose retirée ou absente l'est aussi.
+    public func hasGivenUp(_ id: String) -> Bool { (load()[id]?.failures ?? 0) >= Self.maxAttempts }
+
     public func settle(_ id: String, entryDate: Date, now: Date) {
         var records = load()
         var record = records[id] ?? Record(entryDate: entryDate, failures: 0, settled: false)

@@ -4,9 +4,10 @@ import Observation
 import UIKit
 import UserNotifications
 
-/// Surveille la prévision : au premier plan à chaque mesure, en arrière-plan environ toutes les 2 h,
-/// et au contrôle prévu après chaque repas (Z). Une alerte nouvelle envoie une notification
-/// (son et vibration) et affiche un bandeau dans l'app ; le toucher ouvre le détail.
+/// Surveille la prévision : au premier plan à chaque mesure, et au contrôle prévu après chaque repas (Z).
+/// Dans Loop, aucune tâche de fond n'est enregistrée : app fermée, rien n'est vérifié (V104). Seule l'app
+/// autonome se fait réveiller par iOS, environ toutes les 2 h.
+/// Une alerte nouvelle envoie une notification (son et vibration) et affiche un bandeau dans l'app ; le toucher ouvre le détail.
 /// Tout est calculé sans IA ; Claude n'est appelé que sur demande, depuis le détail.
 @MainActor
 @Observable
@@ -15,6 +16,13 @@ final class AlertMonitor {
     /// Une même alerte n'est pas renvoyée avant ce délai.
     static let repeatDelay: TimeInterval = 60 * 60
     static let backgroundInterval: TimeInterval = 2 * 60 * 60
+
+    /// Phrase de la page des alertes sur l'app fermée (V104).
+    nonisolated static func closedAppNote(standalone: Bool) -> String {
+        standalone
+            ? "App fermée : iOS réveille Gluciprote environ toutes les 2 h, plus rarement si la batterie est faible ou si l'app n'a pas servi depuis longtemps."
+            : "App fermée : la prévision n'est plus vérifiée. Rouvre Loop."
+    }
 
     private(set) var active: [ForecastAlert] = []
     /// Alertes ponctuelles (contrôle après un repas), gardées jusqu'à ce qu'on les masque.
@@ -207,6 +215,7 @@ final class AlertMonitor {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
     }
 
+    /// App autonome seulement (sans effet dans Loop).
     /// Demande à iOS le prochain passage en arrière-plan : au contrôle du dernier repas s'il arrive
     /// avant, sinon dans 2 h. iOS choisit le moment exact, plus tard si l'iPhone économise sa batterie.
     func scheduleBackgroundCheck() {

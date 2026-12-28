@@ -188,7 +188,10 @@ public enum LoopModePolicy {
                         "Loop enverra lui-même de l'insuline à la pompe, toutes les 5 minutes, avec l'algorithme choisi. "
                             + (AutomaticBolus.allowed
                                 ? "Garde-fous : 25 U de bolus sur 3 h, garde anti-hypo, bolus maximal, arrêt si la glycémie a plus de 15 min. "
-                                : "Aucun bolus automatique : seuls partent les bolus que tu valides. Garde-fous : débit maximal, garde anti-hypo, arrêt si la glycémie a plus de 15 min. ")
+                                : (mode == .closed
+                                   ? "En boucle fermée, certaines corrections et doses de repas peuvent être envoyées sans validation individuelle. "
+                                   : "En boucle semi-fermée, tu valides les propositions de bolus. ")
+                                  + "Les contrôles de débit, de glycémie et de fraîcheur du capteur restent actifs. ")
                             + "Confirmation par Face ID.",
                         "Passer en \(mode.title.lowercased())")
             }
@@ -372,7 +375,7 @@ public enum AutomaticAlgorithm: String, Codable, CaseIterable, Sendable, Identif
             case .loopOriginal:
                 return "La boucle éprouvée de Loop : elle ajuste la basale (basales temporaires). Ses corrections te sont proposées (en fermée, automatiques dès 190). Garde-fous : seuil de sécurité, débit maximal."
             case .custom:
-                return "Ton algorithme : Loop ne fait que baisser ou couper la basale ; ses corrections te sont proposées, aucun bolus automatique."
+                return "Loop ajuste la basale à la hausse ou à la baisse selon les contrôles en vigueur. Avec Gluciprote en boucle fermée, certaines corrections et doses de repas peuvent partir automatiquement."
             case .trio:
                 return "L'algorithme de Trio (oref1) : il règle la basale à la hausse comme à la baisse. Aucun microbolus automatique : ses corrections te sont proposées. Garde-fous : débit maximal, garde anti-hypo."
             }
@@ -381,7 +384,7 @@ public enum AutomaticAlgorithm: String, Codable, CaseIterable, Sendable, Identif
         case .loopOriginal:
             return "La boucle fermée éprouvée de Loop : basales temporaires en semi-fermée, bolus de correction automatiques en fermée. Garde-fous : seuil de sécurité, débit et bolus maximaux."
         case .custom:
-            return "Ton algorithme : Loop ne fait que baisser ou couper la basale, les bolus viennent de l'algorithme (corrections automatiques, doses au-delà de ses limites à valider). Mêmes garde-fous que les autres : 25 U sur 3 h, garde anti-hypo, bolus maximal."
+            return "Loop peut augmenter, réduire ou suspendre la basale. Le moteur Gluciprote calcule les bolus. Mêmes garde-fous que les autres : 25 U sur 3 h, garde anti-hypo, bolus maximal."
         case .trio:
             return "L'algorithme de Trio (oref1) : il règle la basale à la hausse comme à la baisse et, en boucle fermée, envoie des microbolus ; il repère aussi les repas non annoncés. En semi-fermée, basale seule. Mêmes garde-fous que les autres : 25 U sur 3 h, garde anti-hypo, glycémie de moins de 5 min pour un bolus, bolus et débit maximaux."
         }

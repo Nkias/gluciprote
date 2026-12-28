@@ -120,6 +120,27 @@ public enum OffMealRise {
         }
     }
 
+    /// Filtre uniquement les départs issus du signal du moteur sur mesure.
+    /// Les questions et les refus restent visibles, quel que soit le pilote.
+    public static func routed(_ action: Action, algorithm: AutomaticAlgorithm) -> Action {
+        guard case .startMeal = action, algorithm != .custom else { return action }
+        return .cannotStart("le signal hors horaire est en observation avec le pilote " + algorithm.title + ".")
+    }
+
+    /// Un geste admis dans le circuit des restes conserve ses propres validations.
+    /// Une origine absente ou automatique ne suffit jamais à établir un tel geste.
+    public static func needsCustomPilot(detected: Bool, habitualReminder: Bool,
+                                        resumed: Bool, origin: DoseOrigin?) -> Bool {
+        guard detected || habitualReminder else { return false }
+        return !(resumed && origin?.isUserDecision == true)
+    }
+
+    /// Ne donne aucune autorisation de dose. Les autres contrôles restent obligatoires.
+    public static func pilotMismatch(requiresCustom: Bool, algorithm: AutomaticAlgorithm, mode: LoopMode) -> String? {
+        guard requiresCustom, algorithm != .custom || mode != .closed else { return nil }
+        return "Repas détecté automatiquement hors pilotage Gluciprote en boucle fermée. Pilote enregistré " + algorithm.title + ", mode " + mode.title.lowercased() + "."
+    }
+
     /// Notification d'information quand le repas prudent a démarré.
     public static func startedText(units: Double) -> String {
         "Montée hors repas : un repas automatique prudent a démarré (\(LoopActions.number(units)) U au plus). Saisis ce que tu manges pour ajuster."

@@ -117,6 +117,10 @@ public final class MealDetectorObserver: @unchecked Sendable {
     private let lock = NSLock()
     private let directory: URL
     private var registry: MealDetectorRegistry?
+    private var loadedSettings: MealDetectorSettings?
+    /// Dernier remplacement des paramètres en cours de marche : les détections d'avant ne sont plus servies.
+    private var reloadedAt: Date?
+    public var observationSettings: MealDetectorSettings? { lock.withLock { loadedSettings } }
     private var persisted: Persisted?
     private var blocked = false
     private var lastPurgeDay: String?
@@ -247,8 +251,13 @@ public final class MealDetectorObserver: @unchecked Sendable {
     public func step(_ input: MealDetectorInput) -> [String: [MealDetection]] {
         lock.withLock {
             var p = load()
-            if registry == nil {
-                let settings = MealDetectorSettings.load(from: directory.appendingPathComponent("meal-detector-settings.json"))
+            // Relecture, constat 07 : un calibrage lisible posé pendant que l'application tourne
+            // remplace les paramètres en mémoire, comme après une relance. Un fichier absent ou illisible ne change rien.
+            let read = MealCalibrationRead.read(from: directory.appendingPathComponent("meal-detector-settings.json"))
+            var replaced = false
+            if case .loaded(let fresh) = read, registry != nil, fresh.base != loadedSettings?.base { replaced = true }
+            if registry == nil || replaced {
+                let settings = read.settings
                 let r = MealDetectorRegistry.standard(settings: settings)
                 for d in r.detectors {
                     if let zipped = p.zippedStates?[d.id] {
@@ -257,7 +266,9 @@ public final class MealDetectorObserver: @unchecked Sendable {
                         d.importState(data)
                     }
                 }
+                loadedSettings = settings
                 registry = r
+                if replaced { reloadedAt = input.date }
             }
             guard let registry else { return [:] }
             let found = registry.step(input)
@@ -347,12 +358,14 @@ public final class MealDetectorObserver: @unchecked Sendable {
             _ = load()
             return recentDetections().values
                 .filter { $0.detector == detector && $0.detectedAt <= now && $0.detectedAt > now.addingTimeInterval(-minutes * 60) }
+                .filter { $0.detectedAt >= reloadedAt ?? .distantPast }
                 .max { $0.detectedAt < $1.detectedAt }
         }
     }
 
     /// Entrées d'un pas à partir de l'entrée du fantôme et du journal de l'insuline (doses réellement injectées).
-    public static func input(from ghost: GhostInput, insulin: [InsulinLogEntry], proteinByMeal: [String: Double] = [:])
+    public static func input(from ghost: GhostInput, insulin: [InsulinLogEntry], proteinByMeal: [String: Double] = [:],
+                             daySettings: AlgorithmSettings? = nil)
         -> MealDetectorInput {
         let since = ghost.date.addingTimeInterval(-6 * 3600)
         let doses = insulin.filter { $0.injected && $0.kind == .bolus && $0.date >= since && $0.date <= ghost.date }
@@ -361,8 +374,12 @@ public final class MealDetectorObserver: @unchecked Sendable {
                                                   moment: $0.moment) }
         let habits = MealHabits.habits(meals: ghost.meals, glucose: ghost.glucose, now: ghost.date, timeZone: ghost.timeZone)
         let peak = ghost.curves.entries.last?.curve.peakMinutes ?? 75
-        return MealDetectorInput(date: ghost.date, timeZone: ghost.timeZone, glucose: ghost.glucose, insulin: doses,
+        var sample = MealDetectorInput(date: ghost.date, timeZone: ghost.timeZone, glucose: ghost.glucose, insulin: doses,
                                  meals: meals, habits: habits, usualCarbs: MealDetectorInput.medianCarbs(meals),
                                  therapy: ghost.therapy, insulinPeakMinutes: peak)
+        if let daySettings {
+            sample.daySchedule = GhostEngine.dayHabits(for: ghost, settings: daySettings)
+        }
+        return sample
     }
 }

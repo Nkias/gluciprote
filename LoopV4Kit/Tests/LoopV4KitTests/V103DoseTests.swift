@@ -111,14 +111,15 @@ final class V103DoseTests: XCTestCase {
         XCTAssertFalse(r.isActive)
     }
 
-    func testSafePartPlanDropsRestOnLowForecast() {
+    /// V104 : le reste n'est plus annulé sans question, il attend la validation (`SplitValidationTests`).
+    func testSafePartPlanHoldsRestOnLowForecast() {
         let r = runner(), b = Box()
         r.startSafePart(2, rest: 4, now: t0)
         r.tick(now: t0, environment: env(b, now: t0))
         let late = t0.addingTimeInterval(Double(SafeMealPart.restDelayMinutes) * 60)
         r.tick(now: late, environment: env(b, forecast: 60, now: late))
         XCTAssertEqual(b.sent.map(\.0), [2])
-        XCTAssertFalse(r.isActive)
+        XCTAssertNotNil(r.pendingValidation(now: late))
     }
 
     // B1 : la part sûre ne part pas, la dose entière ne doit jamais partir d'un coup.
@@ -159,16 +160,29 @@ final class V103DoseTests: XCTestCase {
     }
 
     func testFirstSafePartRefusedAtLastMomentCancelsWholePlan() {
-        for (forecast, forecastDate) in [(120.0, t0.addingTimeInterval(-600)), (60.0, t0)] {
-            let r = runner(), b = Box()
-            r.startSafePart(3, rest: 5, now: t0)
-            r.tick(now: t0, environment: env(b, now: t0, answer: nil))
-            XCTAssertEqual(r.record?.safePartProgress, .waiting)
-            r.observe(forecastMinMgdl: forecast, glucoseDate: t0, forecastDate: forecastDate)
-            XCTAssertNotNil(r.lastMomentRefusal(sendID: b.sent[0].1, now: t0))
-            b.done?(.notSent)
-            assertNothingEverLeaves(r, b, sentBefore: [3])
-        }
+        let r = runner(), b = Box()
+        r.startSafePart(3, rest: 5, now: t0)
+        r.tick(now: t0, environment: env(b, now: t0, answer: nil))
+        XCTAssertEqual(r.record?.safePartProgress, .waiting)
+        r.observe(forecastMinMgdl: 120, glucoseDate: t0, forecastDate: t0.addingTimeInterval(-600))
+        XCTAssertNotNil(r.lastMomentRefusal(sendID: b.sent[0].1, now: t0))
+        b.done?(.notSent)
+        assertNothingEverLeaves(r, b, sentBefore: [3])
+    }
+
+    /// V104 : prévision tombée sous 70 au dernier moment, la part sûre attend la validation. Refusée : les deux parts sont annulées.
+    func testFirstSafePartLowAtLastMomentAsksThenRefusalCancelsBoth() throws {
+        let r = runner(), b = Box()
+        r.startSafePart(3, rest: 5, now: t0)
+        r.tick(now: t0, environment: env(b, now: t0, answer: nil))
+        r.observe(forecastMinMgdl: 60, glucoseDate: t0, forecastDate: t0)
+        XCTAssertNotNil(r.lastMomentRefusal(sendID: b.sent[0].1, now: t0))
+        b.done?(.notSent)
+        XCTAssertEqual(r.record?.safePartProgress, .waiting)
+        let asked = try XCTUnwrap(r.pendingValidation(now: t0))
+        XCTAssertEqual(asked.nextUnits, 3, accuracy: 1e-9)
+        XCTAssertTrue(r.refuseValidation(asked, why: "annulé à ta demande", now: t0))
+        assertNothingEverLeaves(r, b, sentBefore: [3])
     }
 
     func testSafePartProgressSaysSentOnlyAfterDelivery() {

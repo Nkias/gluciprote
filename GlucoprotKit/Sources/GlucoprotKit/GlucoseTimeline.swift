@@ -140,9 +140,9 @@ enum GlucoseTimeline {
         }
     }
 
-    static let deferChoices = [30, 60, 90, 120]
+    static let deferChoices = MealReminderPolicy.delays + [90, 120]
 
-    /// Heures proposées pour différer : + 30 min, 1 h, 1 h 30, 2 h après l'heure prévue, sans passer minuit.
+    /// Heures proposées pour différer : + de 15 minutes à 2 heures après l'heure prévue, sans passer minuit.
     static func deferOptions(_ meal: ExpectedMealInfo, calendar: Calendar = .current) -> [(delay: Int, minutes: Int)] {
         let c = calendar.dateComponents([.hour, .minute], from: meal.start)
         let start = (c.hour ?? 0) * 60 + (c.minute ?? 0)
@@ -202,6 +202,7 @@ struct GlucoseTimelineSection: View {
     /// Repas sauté, différé ou rétabli par l'utilisateur.
     var onMealChange: (ExpectedMealInfo, MealChangeRequest) -> Void = { _, _ in }
 
+    @State private var selectedMeal: ExpectedMealInfo?
     @AppStorage("glucoprot.timeline.pastHours") private var pastHours = GlucoseTimeline.defaultPastHours
 
     var body: some View {
@@ -251,9 +252,18 @@ struct GlucoseTimelineSection: View {
         } footer: {
             Text(footer(data))
         }
+        .sheet(isPresented: Binding(get: { selectedMeal != nil }, set: { if !$0 { selectedMeal = nil } })) {
+            if let meal = selectedMeal {
+                MealReminderView(title: meal.mealMoment.label, meal: meal.start) { target in
+                    guard target > Date(), target > meal.start,
+                          meals.contains(where: { $0.moment == meal.moment && $0.start == meal.start && !$0.skipped }) else { return }
+                    onMealChange(meal, .deferTo(minutes: MealReminderPolicy.minutes(target)))
+                }
+            }
+        }
     }
 
-    /// « Pas de déjeuner », « Déjeuner différé » (30 min à 2 h), « Rétablir » : le repas sauté ne reçoit aucune dose.
+    /// « Pas de déjeuner », « Déjeuner différé » (15 min à 2 h), « Rétablir » : le repas sauté ne reçoit aucune dose.
     @ViewBuilder
     private func mealButtons(_ meal: ExpectedMealInfo) -> some View {
         HStack(spacing: 8) {
@@ -263,13 +273,17 @@ struct GlucoseTimelineSection: View {
             if !meal.skipped {
                 Button(GlucoseTimeline.skipTitle(meal), role: .destructive) { onMealChange(meal, .skip) }
                 let options = GlucoseTimeline.deferOptions(meal)
-                if !options.isEmpty {
+                if MealReminderPolicy.minutes(meal.start) < 1439 {
                     Menu("\(meal.mealMoment.label) différé") {
                         ForEach(options, id: \.delay) { option in
-                            Button("De \(GlucoseTimeline.delayText(option.delay))") {
-                                onMealChange(meal, .deferTo(minutes: option.minutes))
+                            if let date = MealReminderPolicy.target(option.minutes, after: meal.start, now: now) {
+                                Button(GlucoseTimeline.delayText(option.delay) + " · " + date.hourMinuteText) {
+                                    guard date > Date() else { return }
+                                    onMealChange(meal, .deferTo(minutes: option.minutes))
+                                }
                             }
                         }
+                        Button("Choisir une heure") { selectedMeal = meal }
                     }
                 }
             }

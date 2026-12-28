@@ -2,17 +2,8 @@ import XCTest
 @testable import GlucoprotKit
 
 final class AlertReviewIndexTests: XCTestCase {
-    let forecast = ForecastAlert(kind: .hypo, title: "Test", message: "Fictif")
-    let duplicate = InboxMessage(kind: .hypo, title: "Test", body: "Fictif", urgent: true, group: "forecast.hypo")
-    let other = InboxMessage(kind: .other, title: "Test", body: "Fictif", urgent: true)
-    let pump = InboxMessage(kind: .other, title: "Test", body: "Fictif", urgent: true, group: "forecast.pumpFailure")
-
-    func testOnlyActiveForecastIsDeduplicated() {
-        XCTAssertEqual(AlertReviewIndex.distinct([other, duplicate, pump], active: [forecast]), [other, pump])
-    }
-
-    func testUnreadMessageRemainsWhenForecastEnds() {
-        XCTAssertEqual(AlertReviewIndex.distinct([duplicate], active: []), [duplicate])
+    func testLinkHiddenWhenNothingToShow() {
+        XCTAssertFalse(AlertReviewIndex.isVisible(active: 0, toHandle: 0, unread: 0))
     }
 }
 
@@ -27,9 +18,12 @@ extension AlertReviewIndexTests {
         let content = NavigationStack {
             List {
                 Section("Repas") {
-                    AlertReviewLink(messages: [other], loop: nil, pending: 1)
+                    AlertReviewLink(unread: 1, loop: nil, pending: 1)
                 }
-                Section("Réglages du menu") { AlertsSettingsLink(loop: nil) }
+                Section("Réglages du menu") {
+                    AlertsSettingsLink(loop: nil)
+                    AlertMessagesSettingsLink(loop: nil)
+                }
             }
         }.environment(monitor).environment(\.locale, Locale(identifier: "fr_FR"))
         let host = UIHostingController(rootView: content)

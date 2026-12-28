@@ -282,7 +282,8 @@ public struct LoopModeSettingsView: View {
     @State private var pendingPilot: PumpPilot?
     @State private var algorithm = AutomaticAlgorithmStore().algorithm
     @State private var detectorChoice = MealDetectorChoiceStore().choice
-    @State private var detectorSettings = MealDetectorSettings.load()
+    @State private var calibration = MealCalibrationRead.read()
+    private var detectorSettings: MealDetectorSettings { calibration.settings }
     @State private var authenticationError: String?
 
     public init(model: LoopModeModel, pumpSimulated: @escaping () -> Bool,
@@ -322,12 +323,29 @@ public struct LoopModeSettingsView: View {
     /// derrière Face ID ; la référence par défaut ; les détecteurs CUSUM ne comptent qu'avec des réglages validés.
     private var mealDetectorSection: some View {
         let readiness = { (choice: MealDetectorChoice) in MealDetectorObserver.shared.readiness(for: choice.rawValue) }
+        // V106, lot S : le titre nomme le détecteur qui confirme réellement la montée, pas seulement le choix
+        // enregistré, et la dernière ligne dit ce qu'il manque pour que le choix soit mis en service.
+        let service = MealDetectorService(choice: detectorChoice, calibration: calibration)
         return Section {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Détecteur en service").font(.headline)
+                Text(service.inService.label)
+                Text(calibration.label).font(.subheadline)
+                Text(detectorChoice.confirmationDescription(settings: detectorSettings))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if let step = service.nextStep {
+                    Text(step).font(.subheadline)
+                }
+            }
+            // V106 : comparaison mesurée par le banc, lue dans le fichier calibré, à lire avant de valider.
+            MealDetectorComparisonLines(lines: detectorSettings.comparison?.lines(for: detectorChoice) ?? [])
+            MealDetectorLastCycle()
             ForEach(MealDetectorChoice.allCases, id: \.self) { candidate in
                 Button {
                     guard candidate != detectorChoice else { return }
                     authenticate("Changer le détecteur de repas de la décision") {
-                        try? MealDetectorChoiceStore().set(candidate)
+                        do { try MealDetectorChoiceStore().set(candidate) }
+                        catch { authenticationError = "Le choix du détecteur n’a pas pu être enregistré." }
                         detectorChoice = MealDetectorChoiceStore().choice
                     }
                 } label: {
@@ -343,7 +361,7 @@ public struct LoopModeSettingsView: View {
                         }
                         Spacer()
                         if candidate == detectorChoice {
-                            Image(systemName: "checkmark").accessibilityLabel("Détecteur en vigueur")
+                            Image(systemName: "checkmark").accessibilityLabel("Détecteur sélectionné")
                         }
                     }
                 }
@@ -351,7 +369,8 @@ public struct LoopModeSettingsView: View {
             if let previous = MealDetectorChoiceStore().previous, previous != detectorChoice {
                 Button("Revenir à : \(previous.label)") {
                     authenticate("Revenir au détecteur de repas précédent") {
-                        try? MealDetectorChoiceStore().set(previous)
+                        do { try MealDetectorChoiceStore().set(previous) }
+                        catch { authenticationError = "Le choix précédent n’a pas pu être restauré." }
                         detectorChoice = MealDetectorChoiceStore().choice
                     }
                 }
@@ -359,21 +378,24 @@ public struct LoopModeSettingsView: View {
             if detectorSettings.calibratedAt != nil && !detectorSettings.validated {
                 Button("Valider les réglages calibrés du détecteur") {
                     authenticate("Valider les réglages calibrés du détecteur de repas") {
-                        var s = detectorSettings
+                        let current = MealCalibrationRead.read()
+                        guard current == calibration, current.settings.calibratedAt != nil else {
+                            calibration = current
+                            authenticationError = "Le calibrage a changé. Vérifie la version affichée."
+                            return
+                        }
+                        var s = current.settings
                         s.validated = true
-                        try? s.save()
-                        detectorSettings = MealDetectorSettings.load()
+                        do { try s.save() }
+                        catch { authenticationError = "La validation n’a pas pu être enregistrée." }
+                        calibration = MealCalibrationRead.read()
                     }
                 }
             }
         } header: {
             Text("Détection des repas")
         } footer: {
-            Text("Tous les détecteurs tournent en observation et sont comparés. Le détecteur choisi ne fait que confirmer "
-                 + "la montée d'un repas : doses, plafonds et verrous restent ceux d'aujourd'hui. "
-                 + (detectorChoice != .reference && !detectorSettings.validated
-                    ? "Réglages du détecteur non validés : la détection actuelle reste utilisée."
-                    : "Boucle ouverte : décisions simulées (fantôme)."))
+            Text("La coche indique le choix enregistré. La dernière boucle montre le signal effectivement consulté à cette heure.")
         }
     }
 
@@ -470,6 +492,10 @@ public struct LoopModeSettingsView: View {
             }
 
             mealDetectorSection
+                .onAppear {
+                    detectorChoice = MealDetectorChoiceStore().choice
+                    calibration = MealCalibrationRead.read()
+                }
 
             AnnouncedMealSettingsSection()
 
@@ -626,5 +652,50 @@ private extension Double {
     func rounded(toPlaces places: Int) -> Double {
         let factor = pow(10.0, Double(places))
         return (self * factor).rounded() / factor
+    }
+}
+
+
+/// Comparaison du détecteur choisi avec la détection actuelle, mesurée par le banc et lue dans le fichier de
+/// réglages calibrés (V106). Vue à part, pour ne pas alourdir le corps de la section. Aucune ligne : rien d'affiché.
+private struct MealDetectorComparisonLines: View {
+    let lines: [String]
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(lines.indices, id: \.self) { index in
+                    Text(lines[index])
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+private struct MealDetectorLastCycle: View {
+    @State private var cycle = MealDetectorDiagnostics.last
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Dernière boucle du moteur de repas").font(.headline)
+            if let cycle {
+                Text(cycle.date.formatted(date: .numeric, time: .standard) +
+                     (cycle.live ? " · Mode réel" : " · Simulation"))
+                Text(cycle.origin).fontWeight(.semibold)
+                Text(cycle.route)
+                Text(cycle.observation)
+                Text(cycle.schedule).foregroundStyle(.secondary)
+                Text("Une confirmation de montée ne prouve aucun envoi d’insuline.").foregroundStyle(.secondary)
+            } else {
+                Text("Aucune boucle observée depuis l’ouverture de l’application.")
+            }
+        }
+        .font(.subheadline)
+        .onAppear { cycle = MealDetectorDiagnostics.last }
+        .onReceive(NotificationCenter.default.publisher(for: MealDetectorDiagnostics.didChange)) { _ in
+            cycle = MealDetectorDiagnostics.last
+        }
     }
 }

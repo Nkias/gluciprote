@@ -33,30 +33,17 @@ enum AlertsModeSetting {
 
 struct AlertsSettingsPage: View {
     let loop: GlucoprotLoopBridge?
-    var focus: String? = nil
-    var modal = false
-    @Environment(\.dismiss) private var dismiss
     @Environment(AlertMonitor.self) private var alertMonitor: AlertMonitor?
-    @State private var messages = AlertInbox.unread
-    @State private var detail: ForecastAlert?
-    @State private var clock = Date.now
     @State private var mode = AlertsModeSetting.current()
     /// Présent quand la page s'ouvre dans les Réglages ; absent depuis le menu ☰ (relu alors dans `Glucoprot.shared`).
     @Environment(Store.self) private var environmentStore: Store?
 
     private var store: Store? { environmentStore ?? Glucoprot.shared?.store }
 
+    /// V106 : réglages seulement. Les alertes en cours, les écarts de pompe et les messages sont dans
+    /// « Messages d'alerte » (`AlertMessagesPage`).
     var body: some View {
-        let active = (alertMonitor ?? Glucoprot.shared?.monitor)?.displayed(at: clock) ?? []
         List {
-            if let review = loop?.pumpReviewSection(focus: focus) { review }
-            if !active.isEmpty {
-                Section("Alertes en cours") {
-                    ForEach(active) { alert in
-                        Button { detail = alert } label: { AlertRow(alert: alert) }
-                    }
-                }
-            }
             if let page = loop?.splitBolusSettingsView() {
                 Section {
                     NavigationLink { page } label: {
@@ -74,7 +61,7 @@ struct AlertsSettingsPage: View {
             } header: {
                 Text("Mode")
             } footer: {
-                Text("Toutes : toutes les alertes. Essentielles : seules sonnent l'hypo, l'hyper qui dure, les doses qui attendent un geste, les pannes d'appareil et les rappels de repas. Les informations restent dans le journal des alertes.")
+                Text("Toutes : toutes les alertes. Essentielles : seules sonnent l'hypo, l'hyper qui dure, les doses qui attendent un geste, les pannes d'appareil et les rappels de repas. Les informations restent dans Messages d'alerte.")
             }
             if let loop, !loop.alertsMuteChoices.isEmpty {
                 Section {
@@ -100,21 +87,9 @@ struct AlertsSettingsPage: View {
             if let store, let monitor = alertMonitor ?? Glucoprot.shared?.monitor {
                 NotificationsSection().environment(store).environment(monitor)
             }
-            // Messages et historique en fin de page (demande de conception) ; les alertes en cours restent en haut.
-            AlertInboxBanner(messages: AlertReviewIndex.distinct(messages, active: active))
         }
         .themedList()
         .scrollDismissesKeyboard(.interactively)
-        .alertInboxUpdates($messages)
-        .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { clock = $0 }
-        .sheet(item: $detail) { alert in
-            if let store { AlertDetailView(alert: alert).environment(store) }
-        }
-        .toolbar {
-            if modal {
-                ToolbarItem(placement: .confirmationAction) { Button("Fermer") { dismiss() } }
-            }
-        }
         .navigationTitle("Alertes")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { mode = AlertsModeSetting.current() }

@@ -59,6 +59,8 @@ public struct AutoMealEpisode: Codable, Equatable, Sendable, Identifiable {
     public var deliveredUnits: Double?
     /// R10, 06/12/2026 : départ hors repas (montée ou repas détecté, fermée). Verrou d'insuline active général (8 U), aucune
     /// montée « de pente » : seule une montée de 15 mg/dL compte, et il en faut une nouvelle pour chaque part.
+    /// Un rappel horaire ne doit pas être repris en automatique par Loop ou Trio.
+    public var habitualReminder: Bool?
     public var offMeal: Bool?
     /// Glycémie au moment du dernier envoi : repère de la nouvelle montée exigée pour la part suivante (hors repas).
     public var lastSendGlucose: Double?
@@ -84,6 +86,10 @@ public struct AutoMealEpisode: Codable, Equatable, Sendable, Identifiable {
     /// épisode « Je mange » clos « dose complète » puis rouvert pour reprendre la vraie saisie (heure de la
     /// réouverture). nil : jamais rouvert.
     public var reopenedForEntryAt: Date?
+    /// (V104) Calcul du repas habituel ou du « Je mange », pour « Repas plus gros / plus petit » sur les glucides ;
+    /// nil : glucides inconnus (et les fichiers de la V103).
+    public var habitualBasis: MealTimeDose.Basis?
+    public var announcedBasis: AnnouncedMealBasis?
 
     public init(id: UUID = UUID(), moment: MealMoment, mealTime: Date, start: Date, estimatedUnits: Double,
                 baselineGlucose: Double) {
@@ -104,6 +110,18 @@ public struct AutoMealEpisode: Codable, Equatable, Sendable, Identifiable {
 
     public var isActive: Bool { ended == nil }
     public var remainingUnits: Double { max(0, estimatedUnits - sentUnits) }
+
+    /// (V104) Une vraie saisie a été reprise : le total suit ses glucides, la taille ne change plus.
+    public var hasEnteredMeal: Bool { enteredMealID != nil || !(enteredCarbIDs ?? []).isEmpty }
+    /// Glucides du repas avant « Plus » ou « Moins » ; nil : inconnus.
+    public var usualCarbs: Double? { habitualBasis?.carbs ?? announcedBasis?.carbs }
+
+    /// « Repas plus gros / plus petit » : glucides multipliés quand ils sont connus, sinon la dose (calcul de la V103).
+    public func resized(_ choice: MealTimeDose.Choice, maxBolus: Double?) -> MealTimeDose.Scaled? {
+        if let habitualBasis { return MealTimeDose.scaled(basis: habitualBasis, choice: choice, maxBolus: maxBolus, mode: .closed) }
+        if let announcedBasis { return announcedBasis.scaled(choice: choice, maxBolus: maxBolus) }
+        return MealTimeDose.scaled(base: habitualUnits ?? estimatedUnits, choice: choice, maxBolus: maxBolus, mode: .closed)
+    }
 }
 
 /// Réglages nécessaires au calcul du point 59 depuis le chemin de reprise.
@@ -584,5 +602,37 @@ public extension MealMoment {
         case .dinner: return "Dîner"
         case .eveningSnack: return "Collation du soir"
         }
+    }
+}
+
+extension AutoMealEpisode {
+    /// Les anciennes données sans marqueur ne suffisent jamais à établir une validation.
+    public var isScheduleOnly: Bool {
+        offMeal != true && announcedType == nil && !hasEnteredMeal &&
+            (habitualReminder == true || habitualReminder == nil)
+    }
+    public var requiresScheduleGuard: Bool { habitualReminder == true || isScheduleOnly }
+}
+
+/// Le centre crée un permis par demande automatique. Il est transmis par référence aux rappels asynchrones.
+public final class MealStopPermit: @unchecked Sendable {
+    public let episode: UUID
+    private let lock = NSLock()
+    private var waiting = true
+    public init(episode: UUID) { self.episode = episode }
+    @discardableResult public func stop(episode id: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard episode == id, waiting else { return false }
+        waiting = false
+        return true
+    }
+    public func finish() { stop(episode: episode) }
+    public func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard waiting else { return false }
+        waiting = false
+        return true
     }
 }

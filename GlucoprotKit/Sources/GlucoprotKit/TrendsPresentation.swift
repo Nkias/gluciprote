@@ -56,13 +56,14 @@ enum TrendRubric: String, CaseIterable, Identifiable {
 // MARK: Périodes de la présentation
 
 enum PresentationPeriod: String, CaseIterable, Identifiable {
-    case week, month, quarter
+    case week, fortnight, month, quarter
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .week: "7 j"
+        case .fortnight: "14 j"
         case .month: "30 j"
         case .quarter: "3 mois"
         }
@@ -72,6 +73,7 @@ enum PresentationPeriod: String, CaseIterable, Identifiable {
     var days: Int {
         switch self {
         case .week: 7
+        case .fortnight: 14
         case .month: 30
         case .quarter: 90
         }
@@ -81,6 +83,7 @@ enum PresentationPeriod: String, CaseIterable, Identifiable {
     var analysis: AnalysisPeriod {
         switch self {
         case .week: .week
+        case .fortnight: .fortnight
         case .month: .month
         case .quarter: .quarter
         }
@@ -166,6 +169,7 @@ enum TrendCSV {
         switch days {
         case ...1: .day
         case ...7: .week
+        case 14: .fortnight
         case ...30: .month
         case ...90: .quarter
         case ...183: .halfYear
@@ -276,7 +280,7 @@ enum PresentationBuilder {
         if let section = heart(inputs, interval, previous, calendar) { sections.append(section) }
         if let section = sleep(inputs, interval, previous, calendar) { sections.append(section) }
         if settings.tracksCholesterol {
-            if let section = cholesterol(lipids, interval) {
+            if let section = cholesterol(lipids, interval, calendar) {
                 sections.append(section)
             } else {
                 missing.append("Cholestérol : aucun bilan sur la période")
@@ -569,21 +573,23 @@ enum PresentationBuilder {
                                    table: TrendTable(headers: ["Jour", "Sommeil (h)", "IAH"], rows: rows))
     }
 
-    private static func cholesterol(_ lipids: [LipidResult], _ interval: DateInterval) -> PresentationSection? {
+    private static func cholesterol(_ lipids: [LipidResult], _ interval: DateInterval, _ calendar: Calendar) -> PresentationSection? {
         let inside = lipids.filter { $0.date >= interval.start && $0.date < interval.end }.sorted { $0.date < $1.date }
         guard let last = inside.last else { return nil }
         func gl(_ value: Double?) -> String? { value.map { "\($0.fr(2)) g/L" } }
         let parts: [(String, String?)] = [("Cholestérol total", gl(last.total)), ("LDL", gl(last.resolvedLDL)),
-                                          ("HDL", gl(last.hdl)), ("Triglycérides", gl(last.triglycerides))]
+                                          ("HDL", gl(last.hdl)), ("Triglycéridémie", gl(last.triglycerides) ?? "Non renseignée")]
         let figures = parts.compactMap { label, value in value.map { PresentationFigure(label: label, value: $0, previous: nil) } }
-        let day = last.date.formatted(Date.FormatStyle.dateTime.day().month(.wide).year().locale(Locale(identifier: "fr_FR")))
+        var style = Date.FormatStyle.dateTime.day().month(.wide).year().locale(Locale(identifier: "fr_FR"))
+        style.timeZone = calendar.timeZone
+        let day = last.date.formatted(style)
         let detail = figures.map { "\($0.label) \($0.value)" }.joined(separator: ", ")
         let sentences = ["Cholestérol : bilan du \(day)" + (detail.isEmpty ? "." : " : \(detail).")]
         let rows = inside.map { r in
-            [r.date.formatted(.iso8601.year().month().day()), r.total?.fr(2) ?? "", r.resolvedLDL?.fr(2) ?? "", r.hdl?.fr(2) ?? "", r.triglycerides?.fr(2) ?? ""]
+            [TrendCSV.day(r.date, calendar: calendar), r.total?.fr(2) ?? "", r.resolvedLDL?.fr(2) ?? "", r.hdl?.fr(2) ?? "", r.triglycerides?.fr(2) ?? ""]
         }
         return PresentationSection(kind: .cholesterol, figures: figures, sentences: sentences, series: [], seriesLabel: "",
-                                   table: TrendTable(headers: ["Date", "Total (g/L)", "LDL (g/L)", "HDL (g/L)", "Triglycérides (g/L)"], rows: rows))
+                                   table: TrendTable(headers: ["Date", "Total (g/L)", "LDL (g/L)", "HDL (g/L)", "Triglycéridémie (g/L)"], rows: rows))
     }
 
     // MARK: Aides

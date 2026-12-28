@@ -70,7 +70,11 @@ struct SettingsView: View {
                 }
 
                 // Groupe « Alertes » (mode, coupure) : AlertsSettingsGroup.swift.
-                Section { AlertsSettingsLink(loop: loop) }
+                Section {
+                    AlertsSettingsLink(loop: loop)
+                    // V106 lotE
+                    AlertMessagesSettingsLink(loop: loop)
+                }
 
                 Section("Mon profil") {
                     SettingsLink(title: "Taille, poids et calories", symbol: "figure", color: Theme.kcal, soft: Theme.kcalSoft,
@@ -81,6 +85,9 @@ struct SettingsView: View {
 
                 if store.settings.tracksGlucose {
                 summarySection
+
+                // V106 lotQ
+                if let loop { FrozenSettingsLink(loop: loop) }
 
                 Section("Insuline") {
                     if let loop {
@@ -137,6 +144,10 @@ struct SettingsView: View {
                 }
                 }
 
+                // V106 lotHI
+                LotHISettingsSection()
+                // fin V106 lotHI
+
                 Section("Alimentation") {
                     // Heures des repas : alerte du bolus (Loop) et « Prochain repas » de l'îlot.
                     SettingsLink(title: "Heures des repas", symbol: "clock", color: Theme.carbs, soft: Theme.carbsSoft,
@@ -187,9 +198,17 @@ struct SettingsView: View {
                                  value: "\(ClaudeHistory.shared.entries.count) réponse\(ClaudeHistory.shared.entries.count > 1 ? "s" : "")") {
                         ClaudeHistoryView()
                     }
+                    // V106 lotG
+                    ArchiveSettingsLink()
                     SettingsLink(title: "Sauvegarde", symbol: "square.and.arrow.down", color: Theme.neutral, soft: Theme.neutralSoft,
-                                 value: "Exporter, importer") {
+                                 value: loop?.fullBackup != nil && ExportReminder.isLate(reference: ExportReminder.reference(), now: .now)
+                                     ? "Export en retard" : "Exporter, importer") {
                         BackupPage()
+                    }
+                    // V106 lot J : rapports de recherche calculés sur le Mac, en lecture seule.
+                    SettingsLink(title: "Recherche", symbol: "doc.text.magnifyingglass", color: Theme.neutral, soft: Theme.neutralSoft,
+                                 value: { let n = ResearchReportStore.standard.count; return n == 0 ? "Rapports du Mac" : "\(n) rapport\(n > 1 ? "s" : "")" }()) {
+                        ResearchReportsView()
                     }
                     if let health {
                         SettingsLink(title: "Santé", symbol: "heart.fill", color: Theme.danger, soft: Theme.dangerSoft,

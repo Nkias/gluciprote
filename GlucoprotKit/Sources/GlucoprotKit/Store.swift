@@ -257,6 +257,8 @@ final class Store {
         seedWeights()
         purgeExpiredDrafts()
         lastSync = Self.fileDate
+        // Après la date lue : l'enregistrement n'a rien à fusionner (V104).
+        movePlatePhotosOut()
     }
 
     /// Une seule fois, en 3.15 : le poids saisi à l'installation devient la première pesée, datée du
@@ -420,6 +422,7 @@ final class Store {
         fillMissingCalories()
         fillMissingLipids()
         fillMissingFat()
+        movePlatePhotosOut()
     }
 
     /// Nuits myAir lues : ajoutées à l'historique (`SleepNights.merged`), le fichier n'est réécrit que si elles changent.

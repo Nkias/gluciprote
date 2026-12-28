@@ -15,12 +15,25 @@ public struct InboxMessage: Codable, Equatable, Identifiable, Sendable {
     public var body: String
     /// Alerte qui sonne : affichée en couleur.
     public var urgent: Bool
-    /// Même origine (une alerte de prévision, ou une action courante de Loop, par type) : le nouveau message remplace
-    /// l'ancien.
+    /// Même origine (une alerte de prévision, ou une action courante de Loop, par type). Avant la V106 le nouveau
+    /// message remplaçait l'ancien ; depuis, tous restent : le groupe sert à écarter le doublon de l'autre app, à
+    /// réunir un message et sa notification, et à tenir sur une ligne les simulations de la boucle qui se suivent.
     public var group: String?
+    /// Le message porte le bouton « Ouvrir le Log » (V104). Absent des messages de la V103.
+    public var opensInsulinLog: Bool?
+    /// V106, tous absents des messages d'avant : demande qui attend une réponse (« À traiter »), notification
+    /// retenue par la coupure des alertes (non sonnée), et notification d'origine (identifiant, date et texte, pour
+    /// ne pas compter deux fois un événement). `captured` : la ligne vient d'une notification, sans message explicite.
+    public var toHandle: Bool?
+    public var silenced: Bool?
+    var notificationID: String?
+    var notificationDate: Date?
+    var notificationText: String?
+    var captured: Bool?
 
     public init(id: String = UUID().uuidString, date: Date = .now, kind: Kind, title: String, body: String,
-                urgent: Bool, group: String? = nil) {
+                urgent: Bool, group: String? = nil, opensInsulinLog: Bool? = nil, toHandle: Bool? = nil,
+                silenced: Bool? = nil) {
         self.id = id
         self.date = date
         self.kind = kind
@@ -28,28 +41,47 @@ public struct InboxMessage: Codable, Equatable, Identifiable, Sendable {
         self.body = body
         self.urgent = urgent
         self.group = group
+        self.opensInsulinLog = opensInsulinLog
+        self.toHandle = toHandle
+        self.silenced = silenced
     }
 }
 
 /// Messages rangés dans l'App Group : l'alerte part souvent de Loop, et Gluciprote seule doit la montrer aussi.
-/// Les messages et les fermetures sont sous deux clés distinctes : l'envoi (boucle, alertes) n'écrit que la liste
-/// des messages, la fermeture (écran) que celle des fermetures. Les deux apps ne réécrivent donc jamais la même liste
-/// pour deux raisons différentes (le verrou ne protège qu'une app).
+/// La liste et ce que l'écran a noté (lu, masqué, traité) sont sous des clés distinctes : l'envoi (boucle, alertes)
+/// n'écrit que la liste, l'écran que ses notes. Les deux apps ne réécrivent donc jamais la même liste pour deux
+/// raisons différentes (le verrou ne protège qu'une app).
+/// V106 : ce qui sort de la liste (4 jours, 60 lignes) est ajouté au journal (fichier), réponse et masquage compris.
 public enum AlertInbox {
     static let listKey = "glucoprot.inbox.messages"
+    /// Fermetures d'avant la V106, lues seulement.
     static let dismissedKey = "glucoprot.inbox.dismissed"
-    /// Messages gardés, fermés ou non. Au-delà, les fermés partent d'abord, puis les plus anciens.
-    static let limit = 60
+    static let readKey = "glucoprot.inbox.read"
+    static let maskedKey = "glucoprot.inbox.masked"
+    static let handledKey = "glucoprot.inbox.handled"
+    /// Date du dernier message sorti de la liste : une notification plus ancienne encore affichée par iOS n'y revient pas.
+    static let evictedBeforeKey = "glucoprot.inbox.evictedBefore"
     /// Alertes de prévision : les deux apps calculent les mêmes ; un message du même groupe arrivé depuis moins
     /// longtemps est un doublon de l'autre app, ignoré.
     public static let duplicateWindow: TimeInterval = 10 * 60
-    /// Au-delà, un message est ancien : grisé, la situation a pu changer depuis.
+    /// Au-delà, un message non lu est ancien : la situation a pu changer depuis.
     static let staleAge: TimeInterval = 60 * 60
-    /// Écran à redessiner : nouveau message ou fermeture, dans cette app.
+    /// Journal illisible ou plein : au-delà, les messages les plus anciens quittent quand même la liste.
+    static let hardLimit = 2 * AlertMessages.rawLimit
+    /// Écran à redessiner : nouveau message ou note de l'écran, dans cette app.
     public static let changed = Notification.Name("glucoprot.inbox.changed")
 
+    /// Ouvre l'onglet Log de Loop (V104), branché par Loop ; nil (Gluciprote seule) : pas de bouton.
+    @MainActor public static var openInsulinLog: (() -> Void)?
+
     private static var defaults: UserDefaults? { UserDefaults(suiteName: AppGroup.identifier) }
-    private static let lock = NSLock()
+    static var archiveURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.identifier)?
+            .appendingPathComponent("glucoprot-messages-journal.jsonl")
+    }
+    /// Récursif : une écriture ne se bloque jamais elle-même. La liste est toujours écrite avant les autres clés,
+    /// pour qu'un message arrivé pendant une écriture la relise complète.
+    private static let lock = NSRecursiveLock()
 
     static func load(_ defaults: UserDefaults?) -> [InboxMessage] {
         decoded(defaults) ?? []
@@ -61,45 +93,79 @@ public enum AlertInbox {
         return try? JSONDecoder().decode([InboxMessage].self, from: data)
     }
 
-    static func dismissedIDs(_ defaults: UserDefaults?) -> Set<String> {
-        Set(defaults?.stringArray(forKey: dismissedKey) ?? [])
+    static func flags(_ defaults: UserDefaults?) -> InboxFlags {
+        InboxFlags(read: Set(defaults?.stringArray(forKey: readKey) ?? []),
+                   masked: (defaults?.dictionary(forKey: maskedKey) as? [String: Date]) ?? [:],
+                   handled: (defaults?.dictionary(forKey: handledKey) as? [String: Date]) ?? [:],
+                   legacyClosed: Set(defaults?.stringArray(forKey: dismissedKey) ?? []))
     }
 
-    /// Nouveau message. Il remplace le message du même groupe ; avec `duplicateWindow`, un message du même groupe
-    /// arrivé depuis moins longtemps le rend inutile (doublon de l'autre app).
+    // MARK: Écriture de la liste
+
+    /// Nouveau message. Il remplace sa version précédente (même identifiant). Avec `duplicateWindow`, un message du
+    /// même groupe arrivé depuis moins longtemps le rend inutile (doublon de l'autre app).
     public static func post(_ message: InboxMessage, duplicateWindow: TimeInterval? = nil) {
-        post(message, duplicateWindow: duplicateWindow, defaults: defaults)
+        post(message, duplicateWindow: duplicateWindow, defaults: defaults, archive: archiveURL, now: .now)
     }
 
-    static func post(_ message: InboxMessage, duplicateWindow: TimeInterval? = nil, defaults: UserDefaults?) {
+    static func post(_ message: InboxMessage, duplicateWindow: TimeInterval? = nil, defaults: UserDefaults?,
+                     archive: URL? = nil, now: Date? = nil) {
         let written: Bool = lock.withLock {
-            guard var all = decoded(defaults) else { return false }
-            if let group = message.group {
-                if let duplicateWindow,
-                   all.contains(where: { $0.group == group && abs(message.date.timeIntervalSince($0.date)) < duplicateWindow }) {
-                    return false
-                }
-                all.removeAll { $0.group == group }
+            guard let all = decoded(defaults) else { return false }
+            var message = message
+            if message.toHandle == nil, AlertMessages.asksAnswer(message) { message.toHandle = true }
+            if let group = message.group, let duplicateWindow,
+               all.contains(where: { $0.group == group && abs(message.date.timeIntervalSince($0.date)) < duplicateWindow }) {
+                return false
             }
-            all.removeAll { $0.id == message.id }
-            all.append(message)
-            all.sort { $0.date < $1.date }
-            // Trop de messages : les fermés partent d'abord, puis les plus anciens.
-            if all.count > limit {
-                let dismissed = dismissedIDs(defaults)
-                var excess = all.count - limit
-                all.removeAll { message in
-                    guard excess > 0, dismissed.contains(message.id) else { return false }
-                    excess -= 1
-                    return true
+            let before = defaults?.object(forKey: evictedBeforeKey) as? Date
+            if message.captured == true, let before, message.date <= before { return false }
+            guard let merged = AlertMessages.merge(message, into: all) else { return false }
+            let flags = flags(defaults)
+            var (kept, evicted) = AlertMessages.retention(merged, flags: flags, now: now ?? message.date)
+            if !evicted.isEmpty {
+                let records = evicted.map {
+                    ArchivedMessage(message: $0, maskedAt: flags.masked[$0.id], handledAt: flags.handled[$0.id])
                 }
-                all.removeFirst(min(excess, all.count))
+                if !append(records, to: archive) {
+                    // Journal non écrit : rien n'est perdu, les messages restent dans la liste (jusqu'à `hardLimit`).
+                    let overflow = max(0, merged.count - hardLimit)
+                    kept = Array(merged.dropFirst(overflow))
+                    evicted = Array(merged.prefix(overflow))
+                }
             }
-            guard let data = try? JSONEncoder().encode(all) else { return false }
+            guard let data = try? JSONEncoder().encode(kept) else { return false }
             defaults?.set(data, forKey: listKey)
+            if let newest = evicted.map(\.date).max(), newest > (before ?? .distantPast) {
+                defaults?.set(newest, forKey: evictedBeforeKey)
+            }
             return true
         }
         if written { notifyChanged() }
+    }
+
+    /// Une ligne JSON par message, ajoutée en fin de fichier : rien n'y est jamais réécrit. Faux si l'écriture échoue.
+    private static func append(_ records: [ArchivedMessage], to url: URL?) -> Bool {
+        guard let url else { return false }
+        var data = Data()
+        for record in records {
+            guard let line = try? JSONEncoder().encode(record) else { return false }
+            data.append(line)
+            data.append(0x0A)
+        }
+        do {
+            if FileManager.default.fileExists(atPath: url.path) {
+                let handle = try FileHandle(forWritingTo: url)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            } else {
+                try data.write(to: url)
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Les écrans se redessinent sur le fil principal (la boucle de Loop écrit depuis sa propre file).
@@ -107,26 +173,101 @@ public enum AlertInbox {
         DispatchQueue.main.async { NotificationCenter.default.post(name: changed, object: nil) }
     }
 
-    /// Messages pas encore fermés, du plus récent au plus ancien.
-    public static var unread: [InboxMessage] { unread(defaults: defaults) }
+    // MARK: Lecture
 
-    static func unread(defaults: UserDefaults?) -> [InboxMessage] {
-        let dismissed = dismissedIDs(defaults)
-        return load(defaults).filter { !dismissed.contains($0.id) }.sorted { $0.date > $1.date }
+    /// Nombre de messages non lus, celui de « Alerte à vérifier » et de Configuration (`AlertMessages.unreadCount`).
+    public static var unreadCount: Int { unreadCount(defaults: defaults, now: .now) }
+
+    static func unreadCount(defaults: UserDefaults?, now: Date) -> Int {
+        AlertMessages.unreadCount(load(defaults), flags: flags(defaults), now: now)
     }
 
-    public static func dismiss(_ ids: [String]) {
-        dismiss(ids, defaults: defaults)
-    }
-
-    static func dismiss(_ ids: [String], defaults: UserDefaults?) {
-        lock.withLock {
-            // Fermetures de messages qui n'existent plus : oubliées.
-            let known = Set(load(defaults).map(\.id))
-            let dismissed = dismissedIDs(defaults).union(ids).filter(known.contains)
-            defaults?.set(dismissed.sorted(), forKey: dismissedKey)
+    /// Journal complet : ce qui est sorti de la liste puis la liste, masqués compris.
+    static func journal(_ defaults: UserDefaults?, archive: URL?) -> [ArchivedMessage] {
+        var records: [ArchivedMessage] = []
+        if let archive, let data = try? Data(contentsOf: archive) {
+            records = data.split(separator: 0x0A).compactMap { try? JSONDecoder().decode(ArchivedMessage.self, from: Data($0)) }
         }
-        notifyChanged()
+        let flags = flags(defaults)
+        records += load(defaults).map {
+            ArchivedMessage(message: $0, maskedAt: flags.masked[$0.id], handledAt: flags.handled[$0.id])
+        }
+        return records
+    }
+
+    static func journalCSV() -> String { AlertMessages.exportCSV(journal(defaults, archive: archiveURL)) }
+
+    // MARK: Notes de l'écran
+
+    /// Garde les notes des messages encore dans la liste (les autres sont au journal) et ajoute `added`.
+    private static func dated(_ current: [String: Date], adding added: [String], at date: Date, known: Set<String>)
+        -> [String: Date] {
+        var notes = current.filter { known.contains($0.key) }
+        for id in added where known.contains(id) && notes[id] == nil { notes[id] = date }
+        return notes
+    }
+
+    /// L'ouverture de la page : lus, sauf les « À traiter ».
+    static func markRead(_ ids: [String]) { markRead(ids, defaults: defaults) }
+
+    static func markRead(_ ids: [String], defaults: UserDefaults?) {
+        let written: Bool = lock.withLock {
+            let messages = load(defaults)
+            let flags = flags(defaults)
+            let allowed = Set(messages.filter { !flags.isPending($0) }.map(\.id))
+            let read = flags.read.union(ids.filter(allowed.contains))
+            guard read != flags.read else { return false }
+            // Notes de messages qui n'existent plus : oubliées.
+            defaults?.set(read.intersection(messages.map(\.id)).sorted(), forKey: readKey)
+            return true
+        }
+        if written { notifyChanged() }
+    }
+
+    /// « Supprimer » : le message est masqué avec sa date. Rien n'est effacé, aucune alerte n'est acquittée ni
+    /// coupée, et un « À traiter » sans réponse reste.
+    static func mask(_ ids: [String], at date: Date = .now) { mask(ids, at: date, defaults: defaults) }
+
+    static func mask(_ ids: [String], at date: Date, defaults: UserDefaults?) {
+        let written: Bool = lock.withLock {
+            let messages = load(defaults)
+            let flags = flags(defaults)
+            let allowed = messages.filter { !flags.isPending($0) }.map(\.id).filter(ids.contains)
+            let masked = dated(flags.masked, adding: allowed, at: date, known: Set(messages.map(\.id)))
+            guard masked != flags.masked else { return false }
+            defaults?.set(masked, forKey: maskedKey)
+            return true
+        }
+        if written { notifyChanged() }
+    }
+
+    /// Réponse à un « À traiter » (« C'est vérifié », ou fiche d'écart de pompe qui n'attend plus) : le message
+    /// rejoint la liste, avec la date de la réponse. Aucun traitement n'en dépend.
+    static func markHandled(_ ids: [String], at date: Date = .now) { markHandled(ids, at: date, defaults: defaults) }
+
+    static func markHandled(_ ids: [String], at date: Date, defaults: UserDefaults?) {
+        let written: Bool = lock.withLock {
+            let messages = load(defaults)
+            let flags = flags(defaults)
+            let pending = messages.filter { flags.isPending($0) }.map(\.id).filter(ids.contains)
+            let handled = dated(flags.handled, adding: pending, at: date, known: Set(messages.map(\.id)))
+            guard handled != flags.handled else { return false }
+            defaults?.set(handled, forKey: handledKey)
+            return true
+        }
+        if written { notifyChanged() }
+    }
+
+    /// Écarts de pompe : les demandes dont la fiche n'attend plus de réponse (journal de Loop) quittent « À traiter ».
+    /// `awaiting` nil (Gluciprote seule, journal de Loop inconnu) : rien ne change.
+    static func resolvePumpChecks(awaiting: Set<String>?) {
+        resolvePumpChecks(awaiting: awaiting, defaults: defaults, now: .now)
+    }
+
+    static func resolvePumpChecks(awaiting: Set<String>?, defaults: UserDefaults?, now: Date) {
+        guard let awaiting else { return }
+        let done = AlertMessages.answeredPumpChecks(load(defaults), flags: flags(defaults), awaiting: awaiting, now: now)
+        if !done.isEmpty { markHandled(done, at: now, defaults: defaults) }
     }
 }
 
@@ -145,149 +286,37 @@ extension ForecastAlert {
     }
 }
 
-/// Haut de l'écran Repas : les messages d'alerte pas encore fermés. Chacun reste jusqu'à ce qu'on touche sa croix ;
-/// « Tout fermer » quand il y en a plusieurs. Au-delà de trois, les plus anciens sont repliés. Après `staleAge`, un
-/// message passe en gris avec son âge : il n'est plus d'actualité (une cause « bolus il y a 1 h » ne l'est plus).
-/// Les messages sont chargés par l'écran (`alertInboxUpdates`) : une section vide n'apparaît jamais dans une liste,
-/// elle ne pourrait donc pas se charger elle-même.
-struct AlertInboxBanner: View {
-    let messages: [InboxMessage]
-    @State private var expanded = false
-    /// Heure des âges affichés, avancée chaque minute (un message devient ancien sans nouvelle donnée).
-    @State private var now = Date.now
-
-    /// Messages montrés sans déplier.
-    private static let folded = 3
-
-    var body: some View {
-        Group {
-            if !messages.isEmpty {
-                Section {
-                    ForEach(expanded ? messages : Array(messages.prefix(Self.folded))) { message in
-                        row(message)
-                    }
-                    if messages.count > Self.folded {
-                        Button(expanded ? "Replier" : "Voir les \(messages.count - Self.folded) autres messages") {
-                            expanded.toggle()
-                        }
-                        .font(.subheadline)
-                    }
-                } header: {
-                    HStack {
-                        Text(messages.count == 1 ? "Message" : "\(messages.count) messages")
-                        Spacer()
-                        if messages.count > 1 {
-                            Button("Tout fermer") { AlertInbox.dismiss(messages.map(\.id)) }
-                                .font(.subheadline)
-                                .textCase(nil)
-                        }
-                    }
-                }
-            }
-        }
-        .onChange(of: messages.count) { _, count in
-            if count <= Self.folded { expanded = false }
-        }
-        .task {
-            while !Task.isCancelled {
-                now = .now
-                try? await Task.sleep(for: .seconds(60))
-            }
-        }
-    }
-
-    private func row(_ message: InboxMessage) -> some View {
-        let stale = now.timeIntervalSince(message.date) > AlertInbox.staleAge
-        return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon(message.kind))
-                .font(.title3)
-                .foregroundStyle(stale ? .gray : color(message))
-                .frame(width: 26)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(message.title)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(stale ? .secondary : .primary)
-                Text(message.body)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Text(Self.timeText(message.date, now: now) + (stale ? " · ancien, la situation a pu changer" : ""))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Button {
-                AlertInbox.dismiss([message.id])
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Fermer")
-            }
-            .buttonStyle(.borderless)
-        }
-        .padding(.vertical, 2)
-        .listRowBackground(stale ? Color.gray.opacity(0.08) : color(message).opacity(message.urgent ? 0.22 : 0.10))
-    }
-
-    /// « 21:09 · il y a 25 min », « 17:02 · il y a 4 h », « 6 nov. 20:15 ».
-    static func timeText(_ date: Date, now: Date) -> String {
-        let calendar = Calendar.current
-        guard calendar.isDate(date, inSameDayAs: now) else {
-            return date.formatted(date: .abbreviated, time: .shortened)
-        }
-        let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
-        let age = minutes < 1 ? "à l'instant" : minutes < 60 ? "il y a \(minutes) min" : "il y a \(minutes / 60) h"
-        return date.formatted(date: .omitted, time: .shortened) + " · " + age
-    }
-
-    private func icon(_ kind: InboxMessage.Kind) -> String {
-        switch kind {
-        case .hypo: return "arrow.down.circle.fill"
-        case .hyper: return "arrow.up.circle.fill"
-        case .loopAction: return "bolt.circle.fill"
-        case .other: return "bell.circle.fill"
-        }
-    }
-
-    private func color(_ message: InboxMessage) -> Color {
-        switch message.kind {
-        case .hypo: return .red
-        case .hyper: return .orange
-        case .loopAction: return message.urgent ? .orange : .blue
-        case .other: return .gray
-        }
-    }
-}
-
-/// Tient `messages` à jour : à l'apparition de l'écran, au retour au premier plan, à chaque message ou fermeture
-/// dans cette app, et chaque minute (l'autre app, Loop ou Gluciprote seule, a pu en écrire un).
+/// Tient à jour le nombre de messages non lus : à l'apparition de l'écran, au retour au premier plan, à chaque
+/// message ou note dans cette app, et chaque minute (l'autre app, Loop ou Gluciprote seule, a pu en écrire un).
+/// L'écran porte ce nombre : une ligne absente d'une liste ne pourrait pas se charger elle-même.
 private struct AlertInboxUpdates: ViewModifier {
-    @Binding var messages: [InboxMessage]
-    @Environment(\.scenePhase) private var scenePhase
+    @Binding var unread: Int
+    let loop: GlucoprotLoopBridge?
 
     func body(content: Content) -> some View {
         content
             .onAppear(perform: reload)
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .active { reload() }
-            }
+            // État d'iOS plutôt que `scenePhase` : dans Loop, l'écran ne voit pas toujours le premier plan.
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in reload() }
             .onReceive(NotificationCenter.default.publisher(for: AlertInbox.changed)) { _ in reload() }
             .task {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60))
-                    if scenePhase == .active { reload() }
+                    if UIApplication.shared.applicationState == .active { reload() }
                 }
             }
     }
 
     private func reload() {
-        let fresh = AlertInbox.unread
-        if fresh != messages { messages = fresh }
+        AlertInbox.syncDelivered()
+        AlertInbox.resolvePumpChecks(awaiting: loop?.awaitingPumpReviewIDs)
+        let fresh = AlertInbox.unreadCount
+        if fresh != unread { unread = fresh }
     }
 }
 
 extension View {
-    func alertInboxUpdates(_ messages: Binding<[InboxMessage]>) -> some View {
-        modifier(AlertInboxUpdates(messages: messages))
+    func alertInboxUpdates(_ unread: Binding<Int>, loop: GlucoprotLoopBridge?) -> some View {
+        modifier(AlertInboxUpdates(unread: unread, loop: loop))
     }
 }

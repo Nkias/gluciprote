@@ -63,7 +63,7 @@ public enum PumpCheckPolicy {
     public static func decide(_ d: PumpCheckDiscrepancy, phase: PumpCheckPhase, clockSkewed: Bool, now: Date,
                               timeZone: TimeZone) -> (PumpCheckAction, PumpCheckNotice) {
         let action: PumpCheckAction
-        if clockSkewed || phase != .active {
+        if d.blocksCorrection || d.pausedByBolus == true || clockSkewed || phase != .active {
             action = .observeOnly
         } else if d.direction == .more && d.kind != .basalStopped {
             action = .correctNow
@@ -103,7 +103,13 @@ public enum PumpCheckPolicy {
     }
 
     public static func text(_ d: PumpCheckDiscrepancy, observation: Bool, timeZone: TimeZone) -> String {
+        if d.ambiguousMatch == true {
+            return "Rapprochement de bolus incertain. Aucune correction du journal sur cette lecture."
+        }
         let pump = units(d.pumpUnits), loop = units(d.loopUnits)
+        if d.pausedByBolus == true {
+            return "Basale de \(hour(d.start, timeZone)) à \(hour(d.end ?? d.start, timeZone)) : la pompe indique \(pump) au lieu de \(loop). Elle suspend la basale pendant un bolus, c'est son fonctionnement normal. \(observationSuffix)"
+        }
         let from = hour(d.start, timeZone), to = hour(d.end ?? d.start, timeZone)
         let body: String
         let closing: String
@@ -112,7 +118,9 @@ public enum PumpCheckPolicy {
             body = "La pompe a délivré \(pump) à \(from), Loop comptait \(loop)."
             closing = "Insuline active corrigée."
         case (.bolus, .less):
-            body = "Bolus de \(from) : la pompe indique \(pump) au lieu de \(loop)."
+            body = d.hasNoBolusRecord
+                ? "Bolus de \(from). Loop indique \(loop). Aucune ligne correspondante dans la lecture de la pompe. Quantité délivrée inconnue."
+                : "Bolus de \(from) : la pompe indique \(pump) au lieu de \(loop)."
             closing = "Corriger l'insuline active ?"
         case (.basal, .more):
             body = "La pompe a délivré \(pump) de basale de \(from) à \(to), Loop comptait \(loop)."
@@ -125,7 +133,7 @@ public enum PumpCheckPolicy {
             closing = "Corriger l'insuline active ?"
         }
         // Pendant l'observation, la phrase finale contredirait la mention : elle est retirée.
-        return observation ? "\(body) \(observationSuffix)" : "\(body) \(closing)"
+        return (observation || d.hasNoBolusRecord) ? "\(body) \(observationSuffix)" : "\(body) \(closing)"
     }
 
     public static func clockText(offset: Double) -> String {

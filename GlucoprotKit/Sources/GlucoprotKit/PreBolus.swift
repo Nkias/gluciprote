@@ -42,6 +42,8 @@ struct PreBolusAlert: Equatable {
     let moment: MealMoment
     let mealTime: Date
     let kind: Kind
+    /// (V104) Calcul de la dose, pour « Plus » et « Moins » dans Loop.
+    var basis: HabitualDoseBasis? = nil
 }
 
 enum PreBolusPlanner {
@@ -89,11 +91,16 @@ enum PreBolusPlanner {
                                       carbs: carbs, bolus: result.total, settings: settings, now: now)
         let delay = Double(timing?.delayMinutes ?? 0)
         guard minutesBefore <= delay else { return nil }
+        let basis = HabitualDoseBasis(carbs: result.carbs, carbRatio: settings.carbRatio(at: now),
+                                      correctionUnits: result.correction, deductedInsulin: result.deductedInsulin,
+                                      step: settings.bolusStep, maxBolus: settings.maxBolus)
         if let draft {
             return PreBolusAlert(moment: moment, mealTime: mealTime, kind: .prepared(
-                draftID: draft.id, carbs: draft.carbs, units: result.total, glucose: glucose, readingDate: readingDate))
+                draftID: draft.id, carbs: draft.carbs, units: result.total, glucose: glucose, readingDate: readingDate),
+                basis: basis)
         }
-        return PreBolusAlert(moment: moment, mealTime: mealTime, kind: .reminder(glucose: glucose, carbs: carbs, units: result.total))
+        return PreBolusAlert(moment: moment, mealTime: mealTime, kind: .reminder(glucose: glucose, carbs: carbs, units: result.total),
+                             basis: basis)
     }
 }
 

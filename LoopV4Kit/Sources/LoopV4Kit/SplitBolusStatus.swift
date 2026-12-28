@@ -19,6 +19,8 @@ public struct SplitBolusStatus: Equatable, Sendable {
     public let note: String?
     /// Part envoyée, de 0 à 1.
     public let progress: Double
+    /// (V104) Prévision sous 70 mg/dL : la carte porte le bouton qui rouvre la fenêtre de validation.
+    public private(set) var needsValidation = false
 
     /// nil : rien à montrer (aucun plan, ou plan fini depuis plus de 4 h).
     public init?(record: SplitBolusRecord?, now: Date, timeZone: TimeZone = .current) {
@@ -29,9 +31,12 @@ public struct SplitBolusStatus: Equatable, Sendable {
         note = record.note
         if record.isActive {
             phase = .active
-            title = "\(name) en cours"
+            let asked = record.pendingValidation(now: now)
+            needsValidation = asked != nil
+            title = asked?.title ?? "\(name) en cours"
             amounts = "Envoyé \(Self.units(sent)) · Reste \(Self.units(record.committedUnits)) · Total \(Self.units(total))"
-            next = Self.nextText(record, now: now, timeZone: timeZone)
+            next = asked.map { "\(Self.units($0.nextUnits)) à valider avant \(LoopActions.time($0.deadline, timeZone))" }
+                ?? Self.nextText(record, now: now, timeZone: timeZone)
             return
         }
         guard let ended = record.endedAt ?? plan.sends.compactMap(\.sentAt).max(),

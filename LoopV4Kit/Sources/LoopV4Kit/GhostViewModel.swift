@@ -34,6 +34,7 @@ public final class GhostViewModel: ObservableObject {
     @Published private(set) var debrief: DebriefRecord?
     /// Dernier envoi raté du jour (affiché tant qu'aucun débrief n'a réussi).
     @Published private(set) var debriefError: DebriefRecord?
+    @Published private(set) var savedPilotSettings: AlgorithmSettings?
     @Published private(set) var settings: AlgorithmSettings = .default
     @Published private(set) var history: [SettingsVersionRecord] = []
     @Published private(set) var versions: [AlgorithmSettings] = [.default]
@@ -125,6 +126,7 @@ public final class GhostViewModel: ObservableObject {
     /// Réglages et débriefs (petits fichiers).
     @MainActor
     private func refreshFiles() {
+        savedPilotSettings = service.savedPilotSettings
         settings = service.settings.current
         history = service.settings.history
         versions = service.settings.versions
@@ -218,9 +220,16 @@ public final class GhostViewModel: ObservableObject {
             service.record(response: text, day: day, timeZone: timeZone, source: .pasted)
         }.value
         sending = false
-        message = record.proposals.isEmpty ? "Réponse enregistrée, aucune correction proposée."
-            : "Réponse enregistrée : \(record.proposals.filter(\.accepted).count) correction(s) adoptée(s) par le fantôme."
+        message = Self.recordedMessage(record)
         refreshFiles()
+    }
+
+    /// V106 : le bilan n'adopte plus rien, il met en liste d'attente les corrections que le rejeu accepte.
+    static func recordedMessage(_ record: DebriefRecord) -> String {
+        guard !record.proposals.isEmpty else { return "Réponse enregistrée, aucune correction proposée." }
+        let queued = record.proposals.filter { $0.queued == true }.count
+        return "Réponse enregistrée : \(queued) proposition\(queued > 1 ? "s" : "") en liste d'attente sur "
+            + "\(record.proposals.count). Aucun réglage n'a changé."
     }
 
     // MARK: Vacances
@@ -249,19 +258,6 @@ public final class GhostViewModel: ObservableObject {
     @MainActor
     func removeVacation(_ id: UUID) {
         service.vacations.remove(id: id, today: todayName)
-        refreshFiles()
-    }
-
-    // MARK: Réglages
-
-    @MainActor
-    func rollback(to version: Int) {
-        if let record = service.settings.rollback(to: version) {
-            message = record.accepted ? "Fantôme revenu aux valeurs de la version \(version) (nouvelle version "
-                + "\(record.settings.version))." : record.verdict
-        } else {
-            message = "Rien à changer : ces valeurs sont déjà en vigueur."
-        }
         refreshFiles()
     }
 }

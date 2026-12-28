@@ -42,8 +42,8 @@ struct MealView: View {
     @State var savedGlucoseOnly = false
     /// Carte Glycémie à l'écran ; sortie par le défilement, la glycémie du capteur reste affichée en haut.
     @State var glucoseCardVisible = true
-    /// Messages d'alerte pas encore fermés, en haut de l'écran.
-    @State var inboxMessages: [InboxMessage] = []
+    /// Nombre de messages d'alerte non lus, montré par « Alerte à vérifier » (V106).
+    @State var inboxUnread = 0
     @State var showingPicker = false
     @State var pendingReviews = 0
     /// Photo de l'assiette : appareil photo, puis analyse par l'IA.
@@ -93,6 +93,10 @@ struct MealView: View {
     @State var plateNeedsAI = false
     @State var enteredDelivery = EnteredMealDelivery.shared
     @State var bolusRoute = BolusRoute.pump
+    /// V104 : Normal, Duo ou Carré, et durée du carré (la dernière utilisée).
+    @State var mealSplit = MealSplitChoice.initial
+    @State var squareMinutes = MealSplitChoice.squareMinutes(
+        stored: UserDefaults.standard.object(forKey: MealSplitChoice.squareMinutesKey) as? Int)
     @State var loopError = false
     /// Envoi à Loop en cours : le bouton est désactivé, pour ne rien noter deux fois.
     @State var sending = false
@@ -280,10 +284,9 @@ struct MealView: View {
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                     }
                 }
-                AlertReviewLink(messages: inboxMessages, loop: loop, pending: pendingReviews)
-                UnmatchedInsulinBanner()
-                AlcoholBanner()
-                PenBasalBanner()
+                AlertReviewLink(unread: inboxUnread, loop: loop, pending: pendingReviews)
+                // V106 : les autres bandeaux (insuline sans repas, alcool, basale au stylo) sont dans « Messages d'alerte ».
+                SaveErrorBanner()
                 if store.settings.tracksGlucose && !store.settings.isConfigured {
                     Section {
                         Label(
@@ -379,7 +382,7 @@ struct MealView: View {
                 TodaySummary(currentCarbs: totalCarbs, currentProtein: totalProtein, currentKcal: totalKcal, currentMoment: moment)
             }
             .themedList()
-            .alertInboxUpdates($inboxMessages)
+            .alertInboxUpdates($inboxUnread, loop: loop)
             .onAppear { pendingReviews = loop?.pendingPumpReviews ?? 0 }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { pendingReviews = loop?.pendingPumpReviews ?? 0 }
@@ -430,6 +433,7 @@ struct MealView: View {
                         // La dose tapée et le resucrage du repas remplacé ne valent pas pour celui-ci.
                         doneBolus = nil
                         resugar = false
+                        mealSplit = .normal
                         load(pending)
                     }
                     replacingWith = nil
@@ -523,7 +527,7 @@ struct MealView: View {
             // Plat validé dans l'onglet Conseils : ajouté au repas en cours, avec son moment.
             .onChange(of: navigation.pendingMeal, initial: true, takePendingMeal)
             // Tous les aliments du repas préparé retirés à la main : ce n'est plus lui, son brouillon reste.
-            .onChange(of: items.isEmpty) { _, empty in if empty { pendingDraftID = nil } }
+            .onChange(of: items.isEmpty) { _, empty in if empty { pendingDraftID = nil; mealSplit = .normal } }
             // Repas préparé enregistré depuis la notification pendant qu'il était chargé ici : l'écran se vide.
             .onChange(of: store.drafts) {
                 if let pendingDraftID, !sending, !store.isLiveDraft(pendingDraftID) {

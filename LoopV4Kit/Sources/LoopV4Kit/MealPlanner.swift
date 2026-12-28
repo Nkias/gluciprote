@@ -99,8 +99,13 @@ public enum MealPlanner {
         let slope15 = SafetyLocks.glucoseSlope(past, over: 15, at: now)
         let override = input.mealDetectorRise
         func rise(inWindow: Bool) -> Bool {
-            if let override { return override }
-            return riseConfirmed(slope15, current: current ?? 0, inWindow: inWindow, settings: settings)
+            if let override {
+                MealDetectorDiagnostics.record(.detector(override))
+                return override
+            }
+            let result = riseConfirmed(slope15, current: current ?? 0, inWindow: inWindow, settings: settings)
+            MealDetectorDiagnostics.record(.slope(result))
+            return result
         }
         // Glycémies parfois espacées de 15 min : sans pente sur 10 min, celle sur 15 min.
         let slope10 = SafetyLocks.glucoseSlope(past, over: 10, at: now) ?? slope15
@@ -186,6 +191,7 @@ public enum MealPlanner {
             let units = dose(e, habit, cap: min(settings.preBolusShare, totalShare))
             if units > 0 {
                 e.given = units
+                MealDetectorDiagnostics.record(.anticipation)
                 return (units, e, nil)
             }
         }

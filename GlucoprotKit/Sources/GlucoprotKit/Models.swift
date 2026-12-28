@@ -320,6 +320,8 @@ struct Meal: Identifiable, Codable, Hashable {
     var automaticEpisodeID: UUID?
     var automaticDeliveredUnits: Double?
     var platePhotos: [Data]?
+    /// Noms des photos dans le dossier plate-photos (V104). `platePhotos` ne sert plus qu'aux fichiers non migrés ou à une écriture ratée.
+    var photoFiles: [String]?
     var plateEstimate: PlateEstimate?
     /// R10 : repas saisi en fermée, dose refusée ou annulée : aucune insuline ne part ; la reprise envoie les glucides à Loop avec un bolus de 0 (point 66), sauf pendant la question « second repas ».
     var loopDoseCancelled: Bool?

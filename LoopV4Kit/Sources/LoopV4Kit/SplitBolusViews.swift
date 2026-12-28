@@ -19,9 +19,14 @@ public struct SplitBolusSection: View {
     /// La dose préremplie est celle que Loop recommande (rien n'était tapé dans l'écran Bolus).
     private let isRecommended: Bool
 
+    /// (V104) L'écran Bolus a des glucides à enregistrer juste après le lancement.
+    private let mealExpected: Bool
+
     /// - Parameter initialUnits: dose déjà tapée dans l'écran Bolus, sinon dose recommandée (`isRecommended`).
-    public init(initialUnits: Double? = nil, isRecommended: Bool = false, onStarted: ((Double) -> Void)? = nil) {
+    public init(initialUnits: Double? = nil, isRecommended: Bool = false, mealExpected: Bool = false,
+                onStarted: ((Double) -> Void)? = nil) {
         self.onStarted = onStarted
+        self.mealExpected = mealExpected
         self.isRecommended = isRecommended && (initialUnits ?? 0) > 0
         if let initialUnits, initialUnits > 0 {
             _units = State(initialValue: String(format: "%.2f", initialUnits).replacingOccurrences(of: ".", with: ","))
@@ -56,7 +61,7 @@ public struct SplitBolusSection: View {
         } header: {
             Text("Bolus duo et carré")
         } footer: {
-            Text("Une suite de bolus normaux envoyés par l'app. La basale continue et Loop garde tous ses moyens : il compte la part non envoyée dans sa prévision. Chaque envoi est revérifié : prévision sous 70 mg/dL ou inconnue, le reste est annulé. Un envoi qui ne peut pas partir (pompe injoignable, prévision pas à jour) est rattrapé sur le suivant, sans jamais dépasser le total.")
+            Text("Une suite de bolus normaux envoyés par l'app. La basale continue et Loop garde tous ses moyens : il compte la part non envoyée dans sa prévision. Chaque envoi est revérifié : prévision sous 70 mg/dL, Loop te demande de valider avec Face ID ou le code, sinon le reste est annulé ; prévision inconnue, le reste est annulé. Un envoi qui ne peut pas partir (pompe injoignable, prévision pas à jour) est rattrapé sur le suivant, sans jamais dépasser le total.")
         }
         .onReceive(Timer.publish(every: 20, on: .main, in: .common).autoconnect()) { _ in
             record = SplitBolusRunner.shared.record
@@ -65,7 +70,7 @@ public struct SplitBolusSection: View {
 
     private func activeView(_ record: SplitBolusRecord) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("\(record.plan.kind.titleLabel) en cours").font(.headline)
+            Text("\(record.plan.kind.titleLabel) \(record.validationAskedAt == nil ? "en cours" : "à valider")").font(.headline)
             let sent = record.plan.sends.filter { $0.status == .sent }.count
             let planned = record.plan.sends.filter { $0.status != .deferred }.count
             Text("\(sent) envoi(s) sur \(planned), \(format(record.committedUnits)) U restent à envoyer.")
@@ -99,7 +104,7 @@ public struct SplitBolusSection: View {
                 Text("Dose recommandée par Loop, modifiable.").font(.footnote).foregroundStyle(.secondary)
             }
             if kind == .square {
-                Stepper("Durée : \(Int(duration)) min", value: $duration, in: 60...180, step: 15).disabled(authenticating)
+                Stepper("Durée : \(Int(duration)) min", value: $duration, in: 45...180, step: 15).disabled(authenticating)
             }
             if let plan = preview {
                 Text(plan.summary(timeZone: .current)).font(.footnote).foregroundStyle(.secondary)
@@ -120,7 +125,9 @@ public struct SplitBolusSection: View {
                     in: SplitBolusSettings.intervalRange)
             ForEach(settings.squareRules.indices, id: \.self) { i in
                 let rule = settings.squareRules[i]
-                Stepper("Carré \(rule.minMinutes) à \(rule.maxMinutes) min : un envoi toutes les \(rule.intervalMinutes) min",
+                // La première règle couvre aussi les durées plus courtes (45 min, V104).
+                let range = i == 0 ? "Carré jusqu'à \(rule.maxMinutes) min" : "Carré \(rule.minMinutes) à \(rule.maxMinutes) min"
+                Stepper("\(range) : un envoi toutes les \(rule.intervalMinutes) min",
                         value: Binding(get: { settings.squareRules[i].intervalMinutes },
                                        set: { settings.squareRules[i].intervalMinutes = $0; SplitBolusRunner.shared.settings = settings }),
                         in: SplitBolusSettings.intervalRange)
@@ -147,7 +154,8 @@ public struct SplitBolusSection: View {
             DispatchQueue.main.async {
                 authenticating = false
                 guard ok else { message = "Identification refusée : rien n'est lancé."; return }
-                let started = SplitBolusRunner.shared.start(kind: frozenKind, totalUnits: u, durationMinutes: frozenDuration, now: Date())
+                let started = SplitBolusRunner.shared.start(kind: frozenKind, totalUnits: u, durationMinutes: frozenDuration, now: Date(),
+                                                            asksValidation: true, mealExpected: mealExpected)
                 message = started == nil ? (SplitBolusRunner.shared.startRefusal ?? "Impossible de lancer.") : nil
                 record = SplitBolusRunner.shared.record
                 if let started {
@@ -317,6 +325,11 @@ public struct SplitBolusBannerView: View {
             }
             if let next = status.next { Text(Self.unbroken(next)).font(.subheadline) }
             if let note = status.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+            // (V104) Rouvre la fenêtre : c'est elle qui demande Face ID ou le code, ou annule.
+            if status.needsValidation {
+                Button("Valider ou annuler") { SplitBolusRunner.shared.reopenValidation() }
+                    .buttonStyle(.borderedProminent)
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

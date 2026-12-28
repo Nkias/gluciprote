@@ -34,6 +34,27 @@ final class LogDeliveryTests: XCTestCase {
         XCTAssertEqual(InsulinLogRow.Delivery.injected.label, "✅ Injecté")
     }
 
+    /// (V104) Duo ou carré : jamais « ? U », « validée et faite » ni « proposée » pour une ligne qui dit autre chose.
+    func testSplitLinesSayWhatHappened() {
+        func row(_ kind: LoopAction.Kind, _ units: Double?) -> InsulinLogRow {
+            InsulinLogRow.make(entries: [], actions: [LoopAction(date: now, kind: kind, mode: .closed, simulated: false, units: units,
+                                                                 reason: LoopAction.splitPrefix + "essai")], timeZone: paris)[0]
+        }
+        for kind in [LoopAction.Kind.bolusValidated, .bolusWithdrawn, .bolusUncertain] {
+            XCTAssertEqual(row(kind, nil).summary, "Bolus duo ou carré")
+        }
+        XCTAssertEqual(row(.bolusValidated, nil).delivery, .none)
+        XCTAssertEqual(row(.bolusWithdrawn, nil).delivery, .notSent)
+        XCTAssertEqual(row(.bolusUncertain, nil).delivery, .uncertain)
+        XCTAssertEqual(row(.mealHeld, 4).summary, "Bolus duo ou carré : 4 U à valider")
+        XCTAssertEqual(row(.mealHeld, 4).delivery, .notSent)
+        XCTAssertEqual(row(.bolusRefused, 4).summary, "Bolus duo ou carré : 4 U annulées")
+        let launched = row(.mealProposed, 4)
+        XCTAssertEqual(launched.summary, "Bolus duo ou carré : 4 U")
+        XCTAssertEqual(launched.delivery, .none, "ses envois ont leur propre ligne")
+        XCTAssertEqual(launched.origin, "Validé")
+    }
+
     private func input(iob: Double, low: Double) -> GhostInput {
         let past = stride(from: 60.0, through: 0, by: -5).map { GlucosePoint(date: now.addingTimeInterval(-$0 * 60), mgdl: 150) }
         let future = stride(from: 5.0, through: 180, by: 5).map {

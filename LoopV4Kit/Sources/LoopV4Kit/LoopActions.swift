@@ -101,8 +101,25 @@ public struct LoopAction: Codable, Equatable, Sendable, Identifiable {
         self.algorithmVersion = algorithmVersion
     }
 
+    /// (V104) Lignes d'un bolus duo ou carré : le motif dit tout, le titre reste neutre. Jamais « validée et faite » pour un envoi
+    /// reporté, ni « peut-être injectée » pour un reste annulé.
+    public static let splitPrefix = "Bolus duo ou carré : "
+    public var isSplit: Bool { reason.hasPrefix(Self.splitPrefix) }
+    /// Lancé, ou validé sous 70 : ses envois ont leur propre ligne, celle-ci n'est ni « proposée » ni « non envoyée ».
+    var isLaunchedSplit: Bool { isSplit && kind == .mealProposed }
+    private var splitSummary: String {
+        guard let units else { return "Bolus duo ou carré" }
+        let text = Self.splitPrefix + LoopActions.number(units) + " U"
+        switch kind {
+        case .mealHeld: return text + " à valider"
+        case .bolusRefused: return text + " annulées"
+        default: return text
+        }
+    }
+
     /// « Correction de 0,4 U », « Coupure de basale 30 min »…
     public var summary: String {
+        if isSplit { return splitSummary }
         let u = units.map(LoopActions.number) ?? "?"
         if automatic == true { return "Correction automatique" }
         // L3-T6 : ligne d'information, aucune dose.
@@ -115,7 +132,7 @@ public struct LoopAction: Codable, Equatable, Sendable, Identifiable {
         case .mealDose: return "Dose de repas de \(u) U\(via)"
         case .preBolus: return "Pré-bolus de \(u) U\(via)"
         case .mealProposed: return "Dose de repas proposée : \(u) U"
-        case .mealReduced: return "Dose de repas réduite de \(u) U"
+        case .mealReduced: return units.map { "Dose de repas réduite de \(LoopActions.number($0)) U" } ?? "Aucune dose de repas ajoutée"
         case .validationNeeded: return "Correction de \(u) U à valider"
         case .mealStopped: return "Repas arrêté"
         case .bolusValidated: return simulated ? "Dose de \(u) U validée (simulation, rien d'injecté)"

@@ -139,7 +139,7 @@ enum PlateAnalyzer {
         return result.flatMap { $0.completeText(config.provider) }
     }
 
-    private static func resized(_ image: UIImage) -> UIImage {
+    static func resized(_ image: UIImage) -> UIImage {
         let side = max(image.size.width, image.size.height)
         guard side > maxImageSide else { return image }
         let scale = maxImageSide / side

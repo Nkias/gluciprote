@@ -174,7 +174,7 @@ struct AlertsSection: View {
 
         Section {
             Label("App ouverte : vérification toutes les 5 minutes.", systemImage: "iphone")
-            Label("App fermée : iOS réveille Gluciprote environ toutes les 2 h, plus rarement si la batterie est faible ou si l'app n'a pas servi depuis longtemps.", systemImage: "moon.zzz")
+            Label(AlertMonitor.closedAppNote(standalone: Store.isStandaloneApp), systemImage: "moon.zzz")
             Label("Les alarmes du capteur FreeStyle Libre restent la référence : garde-les activées.", systemImage: "exclamationmark.shield")
         } header: {
             Text("À savoir")

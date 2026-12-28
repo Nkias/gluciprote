@@ -2,6 +2,18 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+extension FullBackup {
+    /// Dossier temporaire du dernier export complet. Il peut contenir les mots de passe (V104 : vidé à chaque lancement).
+    static var temporaryExportFolder: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("export-complet", isDirectory: true)
+    }
+
+    /// Au lancement : le partage précédent est terminé, l'export ne sert plus.
+    public static func removeLeftoverExport() {
+        try? FileManager.default.removeItem(at: temporaryExportFolder)
+    }
+}
+
 /// État et actions de l'export et de l'import complets. Les fenêtres (choix des mots de passe, partage, choix du
 /// fichier, résumé, alertes) sont posées sur la page par `fullBackupPresentation`, pas sur la rubrique : posées
 /// sur une rubrique de liste, elles se referment toutes seules dès qu'une ligne change (vu le 22/11/2026 sur
@@ -19,20 +31,28 @@ final class FullBackupFlow {
     var staged = false
     var message: String?
     var refresh = 0
+    /// Dernier partage abouti d'un export (V104).
+    var lastExport = ExportReminder.lastSuccess()
+    /// Commun à tous les écrans (V104) : Réglages et bandeau du Suivi ont chacun leur flux, mais un seul dossier temporaire.
+    private static var exporting = false
 
     init(backup: LoopFullBackup) { self.backup = backup }
 
     var locations: FullBackup.Locations? { FullBackup.Locations.current() }
 
     func export(includeKeychain: Bool) {
+        // Un second export effacerait le dossier temporaire du premier (V104).
+        guard busy == nil else { return }
+        guard !Self.exporting else { message = "Un export est déjà en cours : réessaie dans un instant."; return }
         guard let locations else { message = FullBackup.Failure.noContainer.localizedDescription; return }
         let header = FullBackup.Header(loopVersion: backup.loopVersion, pump: backup.pumpDescription,
                                        cgm: backup.cgmDescription, therapyReport: backup.therapyReport())
         busy = "Export en cours…"
+        Self.exporting = true
         Task {
             let result = await Task.detached(priority: .utility) { () -> Result<URL, Error> in
                 Result {
-                    let parent = FileManager.default.temporaryDirectory.appendingPathComponent("export-complet", isDirectory: true)
+                    let parent = FullBackup.temporaryExportFolder
                     try? FileManager.default.removeItem(at: parent)
                     try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
                     let folder = try FullBackup.export(header: header, locations: locations, includeKeychain: includeKeychain, to: parent)
@@ -41,12 +61,22 @@ final class FullBackupFlow {
                     return zip
                 }
             }.value
+            Self.exporting = false
             busy = nil
             switch result {
             case .success(let url): shareURL = url
             case .failure(let error): message = "L'export a échoué : \(error.localizedDescription)"
             }
         }
+    }
+
+    /// Feuille de partage terminée (V104) : seul un partage abouti compte comme export.
+    func shareEnded(success: Bool) {
+        if success {
+            ExportReminder.recordSuccess()
+            lastExport = ExportReminder.lastSuccess()
+        }
+        shareURL = nil
     }
 
     func prepareImport(_ picked: URL) {
@@ -159,7 +189,7 @@ private struct FullBackupPresentation: ViewModifier {
                 Text("Avec : identifiants LibreLinkUp, clé Claude, Nightscout… en clair dans le fichier (trousseau.json). Garde alors le fichier en lieu sûr et supprime-le après l'import.")
             }
             .sheet(item: Binding(get: { flow.shareURL.map(ShareItem.init) }, set: { if $0 == nil { flow.shareURL = nil } })) { item in
-                ActivityView(url: item.url)
+                ActivityView(url: item.url) { flow.shareEnded(success: $0) }
             }
             .fileImporter(isPresented: $flow.importing, allowedContentTypes: [.zip]) { result in
                 guard case .success(let url) = result else { return }
@@ -197,9 +227,17 @@ private struct PreparedItem: Identifiable {
 /// Feuille de partage (Fichiers, AirDrop vers le Mac…).
 private struct ActivityView: UIViewControllerRepresentable {
     let url: URL
+    var onEnd: (Bool) -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        // Une copie dans le presse-papiers ne met rien à l'abri (V104).
+        controller.excludedActivityTypes = [.copyToPasteboard]
+        controller.completionWithItemsHandler = { type, completed, _, error in
+            if completed && error == nil { onEnd(true) }
+            else if type == nil { onEnd(false) } // feuille fermée sans rien faire
+        }
+        return controller
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

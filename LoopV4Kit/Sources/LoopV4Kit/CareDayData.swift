@@ -266,7 +266,8 @@ public enum CareDayDataBuilder {
             for id in result.concordant { marks[id] = .confirmed }
             for discrepancy in result.discrepancies { if let id = discrepancy.loopDoseID { marks[id] = .discrepancy } }
         }
-        for check in checks where check.status != .undone {
+        // Une fausse alerte close (ligne de pompe retrouvée) ne marque plus le bolus « écart ».
+        for check in checks where check.status != .undone && check.resolvedByMatchAt == nil {
             if let id = check.discrepancy.loopDoseID { marks[id] = .discrepancy }
         }
         return marks

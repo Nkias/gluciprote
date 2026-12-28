@@ -24,6 +24,7 @@ final class AlertsModeTests: XCTestCase {
         ("glucoprot.fastRise", false), ("glucoprot.aboveExpected", false), ("glucoprot.health.heartEvent", false),
         ("glucoprot.health.lowNightOxygen", false), ("glucoprot.health.restingHeartHigh", false),
         ("glucoprot.weight.2026-12-14", false), ("glucoprot.bilan.2026-12", false), ("glucoprot.basal.X", false),
+        ("glucoprot.export.2027-01-10", true),
         ("suivi.prise-de-sang.rdv-1", false), ("loopv4.debrief", false), ("loopv4.action.UUID", false),
         ("loopv4.timing.UUID", false), ("loopv4.sensorGuard.resume", false), ("loopNotRunning1200.0", false),
         ("loopNotRunning2400.0", false), ("remoteBolus", false), ("remoteCarbs", false), ("missedMeal", false),

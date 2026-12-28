@@ -32,7 +32,7 @@ public enum SafetyLocks {
     /// V2 : minimum prévu sur 3 h sous ce seuil. Réglé par l'utilisateur dans Alertes (V103), de 70 à 100, 90 à l'origine.
     static var lowPredictionLimit: Double { HypoGuardSettingsStore().lowPredictionLimit }
     static let fallingLimit = -1.0           // V3 : plus rapide que −1 mg/dL/min
-    static let highIOBLimit = 8.0            // V4 : > 8 U
+    public static let highIOBLimit = 8.0            // V4 : > 8 U
     static let staleMinutes = 15.0           // V5 : > 15 min
     static let sensorJump = 40.0             // V6 : saut > 40 mg/dL en 5 min (tolérance 7 min)
     static let reservoirLimit = 10.0         // V7 : < 10 U

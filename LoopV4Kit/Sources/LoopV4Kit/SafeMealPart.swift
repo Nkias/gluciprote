@@ -79,6 +79,6 @@ public enum SafeMealPart {
         "La prévision est basse : la dose entière (\(LoopActions.number(total)) U) demande ta confirmation avec Face ID. "
             + "Tu peux aussi envoyer \(LoopActions.number(safe)) U maintenant et laisser Loop revérifier la prévision avant "
             + "d'envoyer le reste (\(LoopActions.number(total - safe)) U) dans \(restDelayMinutes) min. Si la prévision est alors sous "
-            + "\(Int(floor)) mg/dL, le reste n'est pas envoyé et un message te le dit."
+            + "\(Int(floor)) mg/dL, Loop te demande de valider : sans ta validation, le reste n'est pas envoyé."
     }
 }

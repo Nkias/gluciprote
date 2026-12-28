@@ -48,6 +48,18 @@ public struct PumpCheckDiscrepancy: Codable, Equatable, Sendable, Identifiable {
     public var loopDoseID: String?
     public var patchId: Int
     public var sequence: Int?
+    public var ambiguousMatch: Bool?
+    /// Basale en moins expliquée par un bolus livré pendant le segment : la pompe suspend la basale le temps du bolus.
+    public var pausedByBolus: Bool?
+    /// L'identifiant seul ne permet pas de reprendre une ancienne correction.
+    public func sameEvidence(as other: Self) -> Bool {
+        guard kind == .bolus, other.kind == .bolus, id == other.id, !blocksCorrection, !other.blocksCorrection,
+              direction == other.direction, loopDoseID == other.loopDoseID, patchId == other.patchId,
+              let sequence, sequence == other.sequence, programmedUnits == other.programmedUnits,
+              pumpUnits == other.pumpUnits, loopUnits == other.loopUnits else { return false }
+        return abs(start.timeIntervalSince(other.start)) < PumpCheck.matchWindow
+    }
+    public var blocksCorrection: Bool { hasNoBolusRecord || ambiguousMatch == true }
 
     public init(id: String, kind: Kind, direction: Direction, start: Date, end: Date? = nil, loopUnits: Double,
                 pumpUnits: Double, programmedUnits: Double? = nil, loopDoseID: String? = nil, patchId: Int,
@@ -66,13 +78,30 @@ public struct PumpCheckDiscrepancy: Codable, Equatable, Sendable, Identifiable {
     }
 
     /// Ce que la pompe a délivré moins ce que Loop croyait.
+    /// Valeur interne de rapprochement, sans ligne de pompe correspondante.
+    public var hasNoBolusRecord: Bool {
+        guard let dose = loopDoseID else { return false }
+        return kind == .bolus && direction == .less && sequence == nil && programmedUnits == nil
+            && pumpUnits == 0 && id == "loop-" + dose
+    }
+
     public var delta: Double { pumpUnits - loopUnits }
 }
 
 public struct PumpCheckResult: Equatable, Sendable {
+    public func confirmsCurrentBolus(_ prior: PumpCheckDiscrepancy) -> Bool {
+        let readings = discrepancies.filter { $0.id == prior.id }
+        return !clockSkewed && readings.count == 1 && prior.sameEvidence(as: readings[0])
+    }
     public var discrepancies: [PumpCheckDiscrepancy]
     /// Identifiants des doses de Loop confirmées par la pompe.
     public var concordant: [String]
+    // Preuves avant dédoublonnage des identifiants. Le résultat de comparaison reste inchangé.
+    struct Match: Equatable, Sendable {
+        let dose: LoopDoseFact
+        let readAt: Date
+    }
+    var evidence: [String: Match] = [:]
     public var matchedPatches: Set<Int>
     public var clockOffset: Double?
     public var clockSkewed: Bool
@@ -94,8 +123,34 @@ public enum PumpCheck {
     public static let basalCoverage = 0.95
 
     private static let epsilon = 1e-9
+    /// Vitesse de livraison d'un bolus par la Medtrum, mesurée : environ 1,5 U par minute.
+    static let bolusUnitsPerSecond = 1.5 / 60
+    /// La pompe compte la basale par pas de 0,05 U : un pas peut manquer à chaque bout du segment.
+    static let basalRounding = 0.1
+    /// En dessous de 20 s de pause (0,5 U), le bolus n'explique rien : l'arrondi seul masquerait un vrai manque.
+    static let shortestPause: TimeInterval = 20
 
-    public static func compare(records: [PumpRecord], doses: [LoopDoseFact], coveredUntil: Date) -> PumpCheckResult {
+    /// Vrai si la basale manquante tient dans la durée des bolus livrés pendant le segment, plus l'arrondi de la pompe.
+    /// Sans bolus pendant le segment, ou au-delà de cette quantité, l'écart reste à signaler.
+    static func pausedByBolus(_ record: PumpRecord, believed: Double, records: [PumpRecord]) -> Bool {
+        guard let basal = record.basal, believed.isFinite, basal.delivered.isFinite, basal.rate.isFinite else { return false }
+        let span = basal.end.timeIntervalSince(basal.start)
+        guard span > 0 else { return false }
+        // Même horloge des deux côtés (celle de la pompe) : aucun décalage à appliquer.
+        let paused = merged(records.compactMap { other -> (Date, Date)? in
+            guard other.patchId == record.patchId, let bolus = other.bolus else { return nil }
+            let units = bolus.delivered + bolus.extendedDelivered
+            guard units.isFinite, units > 0 else { return nil }
+            return (bolus.start, bolus.start.addingTimeInterval(bolus.delivered / bolusUnitsPerSecond))
+        })
+        let seconds = overlap((basal.start, basal.end), with: paused)
+        guard seconds >= shortestPause - epsilon else { return false }
+        // Débit de la pompe elle-même : un débit que Loop croit plus haut n'élargit pas la tolérance.
+        let rate = basal.rate > 0 ? basal.rate : believed / span * 3600
+        return believed - basal.delivered <= rate * seconds / 3600 + basalRounding + epsilon
+    }
+
+    public static func compare(records: [PumpRecord], doses: [LoopDoseFact], coveredUntil: Date, recordsSince: Date? = nil) -> PumpCheckResult {
         let ordered = records.sorted { ($0.patchId, $0.sequence) < ($1.patchId, $1.sequence) }
         // Décalage de l'horloge : la lecture la plus récente qui le connaît.
         let offset = ordered.filter { $0.clockOffset != nil }.max { $0.readAt < $1.readAt }?.clockOffset
@@ -133,19 +188,36 @@ public enum PumpCheck {
             matched.append((pair.pump, pair.loop))
         }
 
+        var evidence: [String: PumpCheckResult.Match] = [:]
+        let byPump = Dictionary(grouping: pairs, by: { $0.pump })
+        let byLoop = Dictionary(grouping: pairs, by: { $0.loop })
+        let ids = Dictionary(grouping: loopBoluses, by: { $0.id })
+        // Une ligne susceptible de correspondre à plusieurs doses n'autorise aucune correction.
+        func nearStart(_ time: Date) -> Bool {
+            recordsSince.map { time.timeIntervalSince($0) < matchWindow } ?? false
+        }
         for (p, l) in matched {
             let pump = pumpBoluses[p], loop = loopBoluses[l]
             let delivered = pump.bolus.delivered + pump.bolus.extendedDelivered
             let programmed = pump.bolus.programmed + pump.bolus.extendedProgrammed
             let loopUnits = loop.units ?? 0
             let delta = delivered - loopUnits
+            let ambiguous = byPump[p]?.count != 1 || byLoop[l]?.count != 1 || ids[loop.id]?.count != 1
             if abs(delta) >= threshold - epsilon {
                 discrepancies.append(PumpCheckDiscrepancy(
                     id: recordID(pump.record), kind: .bolus, direction: delta > 0 ? .more : .less, start: pump.start,
                     loopUnits: loopUnits, pumpUnits: delivered, programmedUnits: programmed, loopDoseID: loop.id,
                     patchId: pump.record.patchId, sequence: pump.record.sequence))
-            } else {
+                if ambiguous || nearStart(pump.start) {
+                    discrepancies[discrepancies.count-1].ambiguousMatch = true
+                }
+            } else if !ambiguous {
                 concordant.append(loop.id)
+                if !skewed, let offset, offset.isFinite, let measured = pump.record.clockOffset,
+                   abs(measured - offset) < epsilon, byPump[p]?.count == 1, byLoop[l]?.count == 1,
+                   ids[loop.id]?.count == 1, loopUnits.isFinite, loopUnits > 0, abs(delta) < epsilon {
+                    evidence[loop.id] = .init(dose: loop, readAt: pump.record.readAt)
+                }
                 matchedPatches.insert(pump.record.patchId)
             }
         }
@@ -156,9 +228,17 @@ public enum PumpCheck {
                 id: recordID(pump.record), kind: .bolus, direction: .more, start: pump.start, loopUnits: 0,
                 pumpUnits: delivered, programmedUnits: pump.bolus.programmed + pump.bolus.extendedProgrammed,
                 patchId: pump.record.patchId, sequence: pump.record.sequence))
+            if byPump[p] != nil || nearStart(pump.start) {
+                discrepancies[discrepancies.count-1].ambiguousMatch = true
+            }
         }
         let lives = PumpPatchLives.lives(of: ordered, shift: shift)
         for (l, loop) in loopBoluses.enumerated() where !loopTaken.contains(l) {
+            // La lecture est tronquée au bord gauche. Un événement de pompe potentiellement
+            // appariable peut être sorti de la fenêtre avant la dose de Loop.
+            if let since = recordsSince, loop.start.timeIntervalSince(since) < max(0, matchWindow - shift) {
+                continue
+            }
             // Bolus encore en cours, ou pas encore couvert par l'historique : pas de jugement.
             guard loop.end <= coveredUntil, let units = loop.units, units >= threshold - epsilon else { continue }
             // Dose d'un autre patch que ceux lus (ou après la fin de leur lecture) : pas de jugement.
@@ -193,6 +273,9 @@ public enum PumpCheck {
                     id: recordID(segment.record), kind: .basal, direction: delta > 0 ? .more : .less,
                     start: segment.start, end: segment.end, loopUnits: believed, pumpUnits: segment.basal.delivered,
                     patchId: segment.record.patchId, sequence: segment.record.sequence))
+                if delta < 0, pausedByBolus(segment.record, believed: believed, records: ordered) {
+                    discrepancies[discrepancies.count - 1].pausedByBolus = true
+                }
             } else {
                 matchedPatches.insert(segment.record.patchId)
                 for dose in basalDoses where dose.end > segment.start && dose.start < segment.end
@@ -224,8 +307,10 @@ public enum PumpCheck {
         discrepancies.sort { ($0.start, $0.id) < ($1.start, $1.id) }
         var seen = Set<String>()
         let unique = concordant.filter { seen.insert($0).inserted }
-        return PumpCheckResult(discrepancies: discrepancies, concordant: unique, matchedPatches: matchedPatches,
+        var result = PumpCheckResult(discrepancies: discrepancies, concordant: unique, matchedPatches: matchedPatches,
                                clockOffset: offset, clockSkewed: skewed)
+        result.evidence = evidence
+        return result
     }
 
     // MARK: - Outils

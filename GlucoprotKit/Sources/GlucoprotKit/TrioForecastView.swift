@@ -77,6 +77,9 @@ struct PilotForecastSection: View {
                                simulated: loop?.recordsDosesOnly ?? true,
                                onMealChange: { meal, change in
                                    loop?.changeMeal(meal.moment, on: meal.start, to: change)
+                                   Task { @MainActor in
+                                       await Glucoprot.shared?.refreshMealNotifications()
+                                   }
                                    revision += 1
                                })
     }

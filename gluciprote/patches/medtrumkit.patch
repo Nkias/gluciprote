@@ -47,6 +47,37 @@ index 211a9ff0883a7b29f0ae7817aaf12290e2c3ae25..455c6108aea2ac1874e4be3dffdfc617
      func getDebugLogs() -> [URL] {
          writer.debugLogs()
      }
+diff --git a/Localization/Localizable.xcstrings b/Localization/Localizable.xcstrings
+index 29aa15f4eb1840eaa59b6b7290dc71aa7c12e0d9..bb833126b04c6650d35cca693787a2f6a0f3ab1b 100644
+--- a/Localization/Localizable.xcstrings
++++ b/Localization/Localizable.xcstrings
+@@ -5696,7 +5696,7 @@
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Alerte : erreur de mise à jour"
++            "value" : "Alerte : patch en panne"
+           }
+         },
+         "he" : {
+@@ -37906,7 +37906,7 @@
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Reservoir Patch Vide !"
++            "value" : "Réservoir du patch vide !"
+           }
+         },
+         "he" : {
+@@ -38068,7 +38068,7 @@
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Reservoir Patch bientôt vide !"
++            "value" : "Réservoir du patch bientôt vide !"
+           }
+         },
+         "he" : {
 diff --git a/MedtrumKit/Packets/BasePacket.swift b/MedtrumKit/Packets/BasePacket.swift
 index 10eb74276e752deaec7a06965e75e3833d302319..737089d468ea0ed06a90cd5885b42bfa739d31b2 100644
 --- a/MedtrumKit/Packets/BasePacket.swift
@@ -330,10 +361,25 @@ index 0000000000000000000000000000000000000000..4a2e4b4bb9cd59e56e8c8263c45bd56c
 +    }
 +}
 diff --git a/MedtrumKit/PumpManager/BluetoothManager.swift b/MedtrumKit/PumpManager/BluetoothManager.swift
-index 41e431238db7b224de244e5af781951df42b4151..3c338e71305c5300eb55a4ffc49a9e436b9cbe47 100644
+index 41e431238db7b224de244e5af781951df42b4151..65e16f529569743b4db17b2b3a5b48ec7c45fad2 100644
 --- a/MedtrumKit/PumpManager/BluetoothManager.swift
 +++ b/MedtrumKit/PumpManager/BluetoothManager.swift
-@@ -176,6 +176,10 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
+@@ -59,6 +59,14 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
+         }
+     }
+ 
++    /// GLUCIPROTE: V104: for tests only, no central is created. Core Bluetooth refuses a restorable central outside an app
++    /// that declares the Bluetooth background mode, and a test bundle has no such app.
++    override init() {
++        identifierAtLaunch = nil
++
++        super.init()
++    }
++
+     private func startScan(_ completion: @escaping (_ result: MedtrumScanResult) -> Void) {
+         if let pumpManager = self.pumpManager, pumpManager.state.pumpSN.isEmpty {
+             completion(.failure(error: .noSerialNumberAvailable))
+@@ -176,6 +184,10 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
  
          logger.info("Scheduling reconnect #\(reconnectAttempts) in \(Int(seconds))s")
  
@@ -344,7 +390,7 @@ index 41e431238db7b224de244e5af781951df42b4151..3c338e71305c5300eb55a4ffc49a9e43
          reconnectTask?.cancel()
          reconnectTask = Task { [weak self] in
              if seconds > 0 {
-@@ -206,6 +210,31 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
+@@ -206,6 +218,31 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
          }
      }
  
@@ -376,7 +422,7 @@ index 41e431238db7b224de244e5af781951df42b4151..3c338e71305c5300eb55a4ffc49a9e43
      func ensureConnected(_ completion: @escaping (MedtrumConnectError?) -> Void) {
          managerQueue.async {
              self.ensureConnectedOnQueue(completion)
-@@ -361,14 +390,15 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
+@@ -361,14 +398,15 @@ class BluetoothManager: NSObject, CBCentralManagerDelegate {
          }
      }
  
@@ -734,10 +780,10 @@ index 0000000000000000000000000000000000000000..00b6707b34d6b41c89dc82cbc53ed088
 +    }
 +}
 diff --git a/MedtrumKit/PumpManager/MedtrumPumpManager.swift b/MedtrumKit/PumpManager/MedtrumPumpManager.swift
-index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b660078fbd5f38 100644
+index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..aedb608f244fb6f3e56e7f91fd6f7ab446ec4002 100644
 --- a/MedtrumKit/PumpManager/MedtrumPumpManager.swift
 +++ b/MedtrumKit/PumpManager/MedtrumPumpManager.swift
-@@ -33,6 +33,46 @@ public class MedtrumPumpManager: DeviceManager {
+@@ -33,11 +33,52 @@ public class MedtrumPumpManager: DeviceManager {
          logDeviceIdentifierLock.withLock { logDeviceIdentifierStorage = identifier }
      }
  
@@ -782,9 +828,17 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
 +    private var historyRunQueued = false
 +
      var bluetooth: BluetoothManager!
-     init(state: MedtrumPumpState) {
+-    init(state: MedtrumPumpState) {
++    /// `link`: test double. The app never passes one.
++    init(state: MedtrumPumpState, link: BluetoothManager? = nil) {
          self.state = state
-@@ -331,6 +371,9 @@ public extension MedtrumPumpManager {
+         oldState = MedtrumPumpState(rawValue: state.rawValue)
+-        bluetooth = BluetoothManager(knownPeripheralIdentifier: state.peripheralIdentifier)
++        bluetooth = link ?? BluetoothManager(knownPeripheralIdentifier: state.peripheralIdentifier)
+         refreshLogDeviceIdentifier()
+ 
+         NotificationCenter.default.addObserver(
+@@ -331,6 +372,9 @@ public extension MedtrumPumpManager {
                  )
  
                  completion?(Date.now)
@@ -794,7 +848,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
              }
          }
      }
-@@ -361,6 +404,8 @@ public extension MedtrumPumpManager {
+@@ -361,6 +405,8 @@ public extension MedtrumPumpManager {
          activationType: LoopKit.BolusActivationType,
          completion: @escaping (LoopKit.PumpManagerError?) -> Void
      ) {
@@ -803,7 +857,31 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          guard state.bolusState == .noBolus else {
              log.error("Pump is in bolus state...")
              completion(.deviceState(MedtrumConnectError.isBolussing))
-@@ -418,6 +463,7 @@ public extension MedtrumPumpManager {
+@@ -373,6 +419,13 @@ public extension MedtrumPumpManager {
+             return
+         }
+ 
++        // GLUCIPROTE: V104 : sans patch, ce n'est pas la pompe qui ne répond pas.
++        guard !state.pumpState.isSetup else {
++            log.error("No active patch...")
++            completion(.deviceState(MedtrumConnectError.noActivePatch))
++            return
++        }
++
+         let duration = estimatedDuration(toBolus: units)
+         log.info("Enact bolus - \(units)U, \(duration)sec")
+ 
+@@ -381,7 +434,8 @@ public extension MedtrumPumpManager {
+                 self.log.error("Failed to connect: \(error.localizedDescription)")
+                 self.resetBolusState()
+ 
+-                completion(.communication(error))
++                // (V104) Échec avant toute écriture du bolus : rien n'est parti (un échec d'écriture reste incertain).
++                completion(.connection(error))
+                 return
+             }
+ 
+@@ -418,6 +472,7 @@ public extension MedtrumPumpManager {
      }
  
      func cancelBolus(completion: @escaping (LoopKit.PumpManagerResult<LoopKit.DoseEntry?>) -> Void) {
@@ -811,7 +889,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Cancelling bolus...")
  
          state.cancelingBolusSince = Date.now
-@@ -482,6 +528,7 @@ public extension MedtrumPumpManager {
+@@ -482,6 +537,7 @@ public extension MedtrumPumpManager {
          automatic: Bool,
          completion: @escaping (LoopKit.PumpManagerError?) -> Void
      ) {
@@ -819,7 +897,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Setting temp basal at \(unitsPerHour)U/hr for \(duration)s")
  
          guard state.bolusState == .noBolus else {
-@@ -508,6 +555,7 @@ public extension MedtrumPumpManager {
+@@ -508,6 +564,7 @@ public extension MedtrumPumpManager {
  
                  self.state.basalState = .active
                  self.log.info("Cancelled temp basal!")
@@ -827,7 +905,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
              }
  
              if duration < .ulpOfOne {
-@@ -533,6 +581,7 @@ public extension MedtrumPumpManager {
+@@ -533,6 +590,7 @@ public extension MedtrumPumpManager {
              }
  
              self.log.info("Set temp basal!")
@@ -835,7 +913,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
  
              let tempBasalDose = UnfinalizedDose(
                  tempRate: unitsPerHour,
-@@ -578,6 +627,7 @@ public extension MedtrumPumpManager {
+@@ -578,6 +636,7 @@ public extension MedtrumPumpManager {
      }
  
      func suspendPatch(duration: TimeInterval, completion: @escaping ((any Error)?) -> Void) {
@@ -843,7 +921,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Suspending delivery...")
  
          ensureConnectedAndActive { error in
-@@ -613,6 +663,7 @@ public extension MedtrumPumpManager {
+@@ -613,6 +672,7 @@ public extension MedtrumPumpManager {
      }
  
      func resumeDelivery(completion: @escaping ((any Error)?) -> Void) {
@@ -851,7 +929,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Resuming delivery...")
  
          ensureConnectedAndActive { error in
-@@ -654,6 +705,7 @@ public extension MedtrumPumpManager {
+@@ -654,6 +714,7 @@ public extension MedtrumPumpManager {
          items: [LoopKit.RepeatingScheduleValue<Double>],
          completion: @escaping (Result<LoopKit.BasalRateSchedule, any Error>) -> Void
      ) {
@@ -859,7 +937,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Sync-ing basal schedule...")
          guard let basalSchedule = DailyValueSchedule<Double>(dailyItems: items) else {
              completion(.failure(NSError(domain: "Basal schedule is empty...", code: -1)))
-@@ -696,6 +748,7 @@ public extension MedtrumPumpManager {
+@@ -696,6 +757,7 @@ public extension MedtrumPumpManager {
      }
  
      func primePatch(_ completion: @escaping (MedtrumPrimePatchResult) -> Void) {
@@ -867,7 +945,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Start priming patch...")
  
          if state.pumpSN.isEmpty {
-@@ -751,6 +804,7 @@ public extension MedtrumPumpManager {
+@@ -751,6 +813,7 @@ public extension MedtrumPumpManager {
      }
  
      func activatePatch(_ completion: @escaping (MedtrumActivatePatchResult) -> Void) {
@@ -875,7 +953,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Activate patch pump...")
  
          bluetooth.ensureConnected { error in
-@@ -819,6 +873,10 @@ public extension MedtrumPumpManager {
+@@ -819,6 +882,10 @@ public extension MedtrumPumpManager {
  
                  self.emitPumpEvents(events)
  
@@ -886,7 +964,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
                  self.log.info("Patch activated!")
                  completion(.success)
                  return
-@@ -827,6 +885,7 @@ public extension MedtrumPumpManager {
+@@ -827,6 +894,7 @@ public extension MedtrumPumpManager {
      }
  
      func deactivatePatch(_ completion: @escaping (MedtrumDeactivatePatchResult) -> Void) {
@@ -894,7 +972,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Deactivate patch pump...")
  
          bluetooth.ensureConnected { error in
-@@ -912,6 +971,7 @@ public extension MedtrumPumpManager {
+@@ -912,6 +980,7 @@ public extension MedtrumPumpManager {
      }
  
      func clearAlert(alertType: AlertType, completion: @escaping (Bool) -> Void) {
@@ -902,7 +980,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Clearing alert - alertType: \(alertType.rawValue)")
  
          ensureConnectedAndActive { error in
-@@ -943,6 +1003,7 @@ public extension MedtrumPumpManager {
+@@ -943,6 +1012,7 @@ public extension MedtrumPumpManager {
      }
  
      func updatePatchSettings(completion: @escaping (MedtrumUpdatePatchResult) -> Void) {
@@ -910,7 +988,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          log.info("Update patch settings...")
  
          ensureConnectedAndActive { error in
-@@ -1035,6 +1096,7 @@ public extension MedtrumPumpManager {
+@@ -1035,6 +1105,7 @@ public extension MedtrumPumpManager {
  
          state.bolusDose = nil
          state.lastSync = Date.now
@@ -918,7 +996,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          notifyStateDidChange()
  
          pumpDelegate.notify { delegate in
-@@ -1076,6 +1138,7 @@ public extension MedtrumPumpManager {
+@@ -1076,6 +1147,7 @@ public extension MedtrumPumpManager {
  
          state.lastSync = Date.now
          state.bolusDose = nil
@@ -926,7 +1004,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          notifyStateDidChange()
  
          pumpDelegate.notify { delegate in
-@@ -1101,6 +1164,7 @@ public extension MedtrumPumpManager {
+@@ -1101,6 +1173,7 @@ public extension MedtrumPumpManager {
  
          let dose = doseEntry.toDoseEntry()
          state.bolusDose = nil
@@ -934,7 +1012,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
  
          pumpDelegate.notify { delegate in
              guard let delegate = delegate else {
-@@ -1114,6 +1178,264 @@ public extension MedtrumPumpManager {
+@@ -1114,6 +1187,264 @@ public extension MedtrumPumpManager {
          return [NewPumpEvent.bolus(dose: dose)]
      }
  
@@ -1200,7 +1278,7 @@ index 0311dcbac9fc6f0316e745ab62b78136b8f7fc70..542cf64d91bbe23dfee6172411b66007
          guard !state.pumpState.isSetup else {
              log.warning("No active patch, failing immediately")
 diff --git a/MedtrumKit/PumpManager/MedtrumPumpState.swift b/MedtrumKit/PumpManager/MedtrumPumpState.swift
-index 6ebc62ac687c4fbdae4eee269b8130bf38135ecd..595083580c17cebc20d40f7a4d62eab73f009306 100644
+index 6ebc62ac687c4fbdae4eee269b8130bf38135ecd..fb5f986fbc7beab652cfb773ff02f4905c2a15f2 100644
 --- a/MedtrumKit/PumpManager/MedtrumPumpState.swift
 +++ b/MedtrumKit/PumpManager/MedtrumPumpState.swift
 @@ -70,6 +70,14 @@ public class MedtrumPumpState: RawRepresentable {
@@ -1231,7 +1309,7 @@ index 6ebc62ac687c4fbdae4eee269b8130bf38135ecd..595083580c17cebc20d40f7a4d62eab7
  
          if let basal = basal {
              basalSchedule = BasalSchedule(entries: basal.items)
-@@ -197,6 +211,12 @@ public class MedtrumPumpState: RawRepresentable {
+@@ -197,10 +211,19 @@ public class MedtrumPumpState: RawRepresentable {
          value["expiryMode"] = expiryMode.rawValue
          value["notificationAfterActivation"] = notificationAfterActivation
          value["useSilentTones"] = useSilentTones
@@ -1244,7 +1322,15 @@ index 6ebc62ac687c4fbdae4eee269b8130bf38135ecd..595083580c17cebc20d40f7a4d62eab7
  
          if let previousPatch = previousPatch {
              do {
-@@ -255,6 +275,19 @@ public class MedtrumPumpState: RawRepresentable {
+-                value["previousPatch"] = try JSONEncoder().encode(previousPatch)
++                // (V104) Clés triées : le même patch donne les mêmes octets, l'état n'est pas cru modifié.
++                let encoder = JSONEncoder()
++                encoder.outputFormatting = .sortedKeys
++                value["previousPatch"] = try encoder.encode(previousPatch)
+             } catch {}
+         }
+ 
+@@ -255,6 +278,19 @@ public class MedtrumPumpState: RawRepresentable {
  
      public var previousPatch: PreviousPatch?
  
@@ -1264,6 +1350,28 @@ index 6ebc62ac687c4fbdae4eee269b8130bf38135ecd..595083580c17cebc20d40f7a4d62eab7
      public var deviceType: UInt8
      public var swVersion: String
  
+diff --git a/MedtrumKit/PumpManager/Models/MedtrumConnectResult.swift b/MedtrumKit/PumpManager/Models/MedtrumConnectResult.swift
+index 0fd430d2ce1c9f18c066c6971f77c9fb50aba2d3..868c41ca0e65304d30114a5081370ea002f6aa35 100644
+--- a/MedtrumKit/PumpManager/Models/MedtrumConnectResult.swift
++++ b/MedtrumKit/PumpManager/Models/MedtrumConnectResult.swift
+@@ -7,6 +7,8 @@ public enum MedtrumConnectError: LocalizedError {
+     case failedToConnectToDevice
+     case isBolussing
+     case isSuspended
++    /// GLUCIPROTE: V104
++    case noActivePatch
+ 
+     public var errorDescription: String? {
+         switch self {
+@@ -29,6 +31,8 @@ public enum MedtrumConnectError: LocalizedError {
+             return String(localized: "Bolus issue. Patch is already bolussing", comment: "MedtrumError patch bolussing")
+         case .isSuspended:
+             return String(localized: "Bolus issue. Patch is suspended. Resume delivery", comment: "MedtrumError patch suspended")
++        case .noActivePatch:
++            return String(localized: "No active patch", comment: "Text shown when no patch active")
+         }
+     }
+ }
 diff --git a/MedtrumKit/PumpManager/PendingCommandCounter.swift b/MedtrumKit/PumpManager/PendingCommandCounter.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..cce6b5fef84237043f8c451ce8131c569a48c25a
@@ -1322,7 +1430,7 @@ index 0000000000000000000000000000000000000000..cce6b5fef84237043f8c451ce8131c56
 +    }
 +}
 diff --git a/MedtrumKit/PumpManager/PeripheralManager.swift b/MedtrumKit/PumpManager/PeripheralManager.swift
-index c2d2cb1b2a85afa77e434e41ec32593858ec18f4..9a32a887f6985b122cbc73e2ae919b9b7defe577 100644
+index c2d2cb1b2a85afa77e434e41ec32593858ec18f4..9401798fe808c7725ba4708b7dbd35531b9f59f3 100644
 --- a/MedtrumKit/PumpManager/PeripheralManager.swift
 +++ b/MedtrumKit/PumpManager/PeripheralManager.swift
 @@ -24,6 +24,8 @@ class PeripheralManager: NSObject {
@@ -1334,7 +1442,27 @@ index c2d2cb1b2a85afa77e434e41ec32593858ec18f4..9a32a887f6985b122cbc73e2ae919b9b
      private var isInvalidated = false
      private var isReadyStorage = false
      /* end */
-@@ -78,7 +80,10 @@ class PeripheralManager: NSObject {
+@@ -33,6 +35,19 @@ class PeripheralManager: NSObject {
+     /* access must be serialized with stateLock, prevents concurrent `considerFullSync` runs */
+     private var isFullSyncInFlight = false
+ 
++    /* (V104) access must be serialized with stateLock : dernière ligne « State update » écrite en info */
++    private var lastStateLogged: Data?
++    private var lastStateLoggedAt: Date?
++
++    /// (V104) Écart maximal entre deux lignes « State update » en info quand l'état ne change pas.
++    static let stateLogInterval: TimeInterval = 300
++
++    /// (V104) Vrai : ligne en info (journal de l'appareil). Faux : en debug (fichier seulement).
++    static func logsStateAsInfo(encoded: Data, previous: Data?, fullSync: Bool, lastAt: Date?, now: Date) -> Bool {
++        guard !fullSync, encoded == previous, let lastAt else { return true }
++        return abs(now.timeIntervalSince(lastAt)) > stateLogInterval
++    }
++
+     public init(
+         _ peripheral: CBPeripheral,
+         _ bluetoothManager: BluetoothManager,
+@@ -78,7 +93,10 @@ class PeripheralManager: NSObject {
          return isInvalidated
      }
  
@@ -1346,7 +1474,7 @@ index c2d2cb1b2a85afa77e434e41ec32593858ec18f4..9a32a887f6985b122cbc73e2ae919b9b
          guard let characteristic = writeCharacteristic else {
              log.error("No write characteristic found... Device might be disconnected...")
              return .failure(error: .noWriteCharacteristic)
-@@ -103,6 +108,7 @@ class PeripheralManager: NSObject {
+@@ -103,6 +121,7 @@ class PeripheralManager: NSObject {
          writeQueue = writeQ
          currentPacket = packet
          currentSequence = writeSequence
@@ -1354,7 +1482,7 @@ index c2d2cb1b2a85afa77e434e41ec32593858ec18f4..9a32a887f6985b122cbc73e2ae919b9b
          stateLock.unlock()
  
          let packages = packet.encode(sequenceNumber: writeSequence)
-@@ -117,7 +123,21 @@ class PeripheralManager: NSObject {
+@@ -117,7 +136,21 @@ class PeripheralManager: NSObject {
          }
  
          // Wait for response or timeout timer...
@@ -1377,7 +1505,34 @@ index c2d2cb1b2a85afa77e434e41ec32593858ec18f4..9a32a887f6985b122cbc73e2ae919b9b
  
          // Tear down as one step: on timeout the delegate may still be mid-flight, and this is
          // what tells it the command is no longer current.
-@@ -359,13 +379,13 @@ extension PeripheralManager: CBPeripheralDelegate {
+@@ -237,7 +270,25 @@ extension PeripheralManager {
+ 
+         // TEMP
+         do {
+-            log.info("State update: \(String(data: try JSONEncoder().encode(syncResponse), encoding: .utf8) ?? "")")
++            // (V104) Un état identique au précédent ne remplit plus le journal de l'appareil.
++            let encoder = JSONEncoder()
++            encoder.outputFormatting = .sortedKeys
++            let encoded = try encoder.encode(syncResponse)
++            let now = Date.now
++            stateLock.lock()
++            let asInfo = Self.logsStateAsInfo(encoded: encoded, previous: lastStateLogged, fullSync: fullSync,
++                                              lastAt: lastStateLoggedAt, now: now)
++            if asInfo {
++                lastStateLogged = encoded
++                lastStateLoggedAt = now
++            }
++            stateLock.unlock()
++            let line = "State update: \(String(data: encoded, encoding: .utf8) ?? "")"
++            if asInfo {
++                log.info(line)
++            } else {
++                log.debug(line)
++            }
+         } catch {
+             log.warning("State update: Failed to encode JSON - \(error)")
+         }
+@@ -359,13 +410,13 @@ extension PeripheralManager: CBPeripheralDelegate {
          // a continuation fragment for ordering and CRC only, so a late fragment of an abandoned
          // command would otherwise be appended to whatever packet is now in flight - with a valid
          // CRC and a matching fragment index, so nothing downstream would notice.
@@ -1394,7 +1549,7 @@ index c2d2cb1b2a85afa77e434e41ec32593858ec18f4..9a32a887f6985b122cbc73e2ae919b9b
          stateLock.lock()
          guard currentSequence == sequence, writeQueue != nil else {
              // writePacket timed out while we were decoding, and may already have started
-@@ -375,16 +395,18 @@ extension PeripheralManager: CBPeripheralDelegate {
+@@ -375,16 +426,18 @@ extension PeripheralManager: CBPeripheralDelegate {
              return
          }
          currentPacket = packet
@@ -1417,7 +1572,7 @@ index c2d2cb1b2a85afa77e434e41ec32593858ec18f4..9a32a887f6985b122cbc73e2ae919b9b
              return
          }
  
-@@ -488,6 +510,9 @@ extension PeripheralManager: CBPeripheralDelegate {
+@@ -488,6 +541,9 @@ extension PeripheralManager: CBPeripheralDelegate {
  
                  if let pumpManager = self.pumpManager {
                      StateSyncer.fetchPatchTimeIfStale(pumpManager: pumpManager)
@@ -1903,6 +2058,73 @@ index 0000000000000000000000000000000000000000..375ed29b4921adbdb395669f58468f39
 +        XCTAssertNil(response.bolus)
 +        XCTAssertNil(response.basal)
 +        XCTAssertNil(response.dailyTotal)
++    }
++}
+diff --git a/MedtrumKitTests/PumpManager/BolusErrorTests.swift b/MedtrumKitTests/PumpManager/BolusErrorTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..06eb2bd078e90a6fc465daa24b323651274049a2
+--- /dev/null
++++ b/MedtrumKitTests/PumpManager/BolusErrorTests.swift
+@@ -0,0 +1,61 @@
++import LoopKit
++@testable import MedtrumKit
++import XCTest
++
++/// (V104) Bolus refusé : connexion jamais établie (rien n'est parti) ou écriture en échec (incertain).
++final class BolusErrorTests: XCTestCase {
++    /// Liaison simulée : aucune communication Bluetooth, les écritures demandées sont comptées.
++    private final class Link: BluetoothManager {
++        var connectError: MedtrumConnectError?
++        var writeError: MedtrumWriteError = .timeout
++        var writes = 0
++
++        override func ensureConnected(_ completion: @escaping (MedtrumConnectError?) -> Void) { completion(connectError) }
++
++        override func write(_: any MedtrumBasePacketProtocol, timeout _: TimeInterval = 30,
++                            silence _: TimeInterval? = nil) -> MedtrumWriteResult<Any>
++        {
++            writes += 1
++            return .failure(error: writeError)
++        }
++    }
++
++    private func bolusError(_ link: Link, patch: PatchState = .active) -> PumpManagerError? {
++        let state = MedtrumPumpState(nil)
++        state.pumpState = patch
++        let manager = MedtrumPumpManager(state: state, link: link)
++        let done = expectation(description: "réponse")
++        var result: PumpManagerError?
++        manager.enactBolus(units: 2, activationType: .manualNoRecommendation) { error in
++            result = error
++            done.fulfill()
++        }
++        wait(for: [done], timeout: 5)
++        return result
++    }
++
++    func testConnectionFailureWritesNothing() {
++        let link = Link()
++        link.connectError = .failedToConnectToDevice
++        guard case .connection = bolusError(link) else { return XCTFail("attendu : connexion") }
++        XCTAssertEqual(link.writes, 0)
++    }
++
++    /// Sans patch : refusé tout de suite, sans dire que la pompe ne répond pas.
++    func testNoPatchIsNotAConnectionFailure() {
++        let link = Link()
++        guard case let .deviceState(error) = bolusError(link, patch: .none) else { return XCTFail("attendu : état de la pompe") }
++        guard case .noActivePatch? = error as? MedtrumConnectError else { return XCTFail("attendu : aucun patch") }
++        XCTAssertEqual(link.writes, 0)
++    }
++
++    /// Même « pas de gestionnaire » : après la connexion, l'échec d'écriture reste incertain.
++    func testWriteFailureIsNeverAConnectionFailure() {
++        for error in [MedtrumWriteError.timeout, .noManager] {
++            let link = Link()
++            link.writeError = error
++            guard case .communication = bolusError(link) else { return XCTFail("\(error) : attendu communication") }
++            XCTAssertEqual(link.writes, 1)
++        }
 +    }
 +}
 diff --git a/MedtrumKitTests/PumpManager/DeactivationHistoryTests.swift b/MedtrumKitTests/PumpManager/DeactivationHistoryTests.swift
@@ -2822,6 +3044,59 @@ index 0000000000000000000000000000000000000000..474d75e768b5e6efe8360e8b8239af9c
 +        XCTAssertEqual(packet.responseCode, reference.responseCode)
 +        XCTAssertEqual(packet.failed, reference.failed)
 +        XCTAssertEqual(packet.sequenceNumber, reference.sequenceNumber)
++    }
++}
+diff --git a/MedtrumKitTests/PumpManager/StateStabilityTests.swift b/MedtrumKitTests/PumpManager/StateStabilityTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d2e9685880133ecc4f78aee1a2c2ba6ff1589aa
+--- /dev/null
++++ b/MedtrumKitTests/PumpManager/StateStabilityTests.swift
+@@ -0,0 +1,47 @@
++@testable import MedtrumKit
++import XCTest
++
++/// (V104) Écritures disque : l'état encodé est stable, la ligne « State update » n'est en info que si elle apporte.
++final class StateStabilityTests: XCTestCase {
++    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
++
++    private func previousPatch() -> PreviousPatch {
++        PreviousPatch(patchId: Data([14, 0, 0, 0]), lastStateRaw: 32, lastSyncAt: t0, battery: 3,
++                      activatedAt: t0, deactivatedAt: t0, initialReservoirLevel: 200, reservoirLevel: 50)
++    }
++
++    func testRawValueIsStableOverRoundTrips() {
++        let state = MedtrumPumpState(nil)
++        state.previousPatch = previousPatch()
++        // Première relecture : les valeurs par défaut datées (heure de pompe) sont figées une fois.
++        var raw = MedtrumPumpState(rawValue: state.rawValue).rawValue
++        for _ in 0 ..< 200 {
++            let next = MedtrumPumpState(rawValue: raw).rawValue
++            XCTAssertTrue((raw as NSDictionary).isEqual(to: next))
++            XCTAssertEqual(next["previousPatch"] as? Data, raw["previousPatch"] as? Data)
++            raw = next
++        }
++    }
++
++    /// Format V103 : clés du patch précédent dans un ordre quelconque.
++    func testV103PreviousPatchStillDecodes() {
++        let json = #"{"reservoirLevel":50,"battery":3,"patchId":"DgAAAA==","lastStateRaw":32,"lastSyncAt":0,"activatedAt":0,"deactivatedAt":0}"#
++        let state = MedtrumPumpState(rawValue: ["previousPatch": Data(json.utf8)])
++        XCTAssertEqual(state.previousPatch?.patchId, Data([14, 0, 0, 0]))
++        XCTAssertEqual(state.previousPatch?.reservoirLevel, 50)
++    }
++
++    func testStateLineIsInfoOnlyWhenUseful() {
++        let a = Data("a".utf8)
++        func info(_ encoded: Data, previous: Data?, fullSync: Bool = false, after: TimeInterval?) -> Bool {
++            PeripheralManager.logsStateAsInfo(encoded: encoded, previous: previous, fullSync: fullSync,
++                                              lastAt: after.map { t0.addingTimeInterval(-$0) }, now: t0)
++        }
++        XCTAssertTrue(info(a, previous: nil, after: nil))
++        XCTAssertFalse(info(a, previous: a, after: 1))
++        XCTAssertFalse(info(a, previous: a, after: 300))
++        XCTAssertTrue(info(a, previous: a, after: 301))
++        XCTAssertTrue(info(a, previous: a, fullSync: true, after: 1))
++        XCTAssertTrue(info(Data("b".utf8), previous: a, after: 1))
 +    }
 +}
 diff --git a/MedtrumKitTests/PumpManager/pump-history-v1.jsonl b/MedtrumKitTests/PumpManager/pump-history-v1.jsonl

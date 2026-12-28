@@ -13,6 +13,8 @@ public enum DebriefExport {
         public var timeZone: TimeZone
         public var journal: GhostJournal
         public var proposals: [ProposalEvent]
+        /// Les numéros du débrief et des décisions du moteur sont indépendants.
+        var recordedSettings: AlgorithmSettingsStore.FileContent?
         public var settings: AlgorithmSettings
         /// Versions adoptées (comme `AlgorithmSettingsStore.versions`).
         public var versions: [AlgorithmSettings]
@@ -59,8 +61,9 @@ public enum DebriefExport {
         let (stats, reviews) = GhostDebriefService.stats(day: input.day, timeZone: tz, journal: input.journal,
                                                             actions: input.actions, insulinEntries: input.insulinEntries)
         let diagnostics = DebriefDiagnostics.compute(day: input.day, timeZone: tz, journal: input.journal,
-                                                     inputs: input.inputs, settings: input.settings,
-                                                     versions: input.versions, history: input.history, now: input.now,
+                                                     inputs: input.inputs, settings: input.recordedSettings?.current ?? input.settings,
+                                                     versions: input.recordedSettings.map(AlgorithmSettingsStore.versions) ?? input.versions,
+                                                     history: input.history, now: input.now,
                                                      insulinEntries: input.insulinEntries)
         let request = DailyDebrief.claudeRequest(stats: stats, reviews: reviews, settings: input.settings,
                                                  history: input.versions, diagnostics: diagnostics)
@@ -77,6 +80,10 @@ public enum DebriefExport {
                    + "n'envoie jamais rien à la pompe. Trois parties : (A) le prompt exact du débrief de 22 h, "
                    + "(B) toutes les données de ce prompt, (C) la consigne de réponse.")
         out.append("")
+        if let source = input.recordedSettings {
+            out.append("Réglages en service du moteur (v\(source.current.version), valeurs par défaut si la source est absente ou illisible). Ils sont figés : les propositions du débrief vont dans une liste d'attente.")
+            out.append("")
+        }
         out.append("# A. Prompt du débrief de 22 h")
         out.append("")
         out.append("## Consigne système")
@@ -111,7 +118,8 @@ public enum DebriefExport {
     Si un contrôle de la section « Qualité des données » est KO, dis-le en tête de ta réponse, \
     n'invente aucune explication et réponds {"changes":[]}. \
     Ta réponse sera collée telle quelle dans l'app (bouton « Coller la réponse de Claude ») : chaque correction \
-    y repasse par les bornes et le rejeu sur 14 jours, et les sécurités gelées ne peuvent pas être modifiées.
+    y repasse par les bornes et le rejeu sur 14 jours avant d'entrer en liste d'attente. Les sécurités gelées \
+    ne peuvent pas être modifiées.
     """
 
     // MARK: - Données exportées (sans identifiant)
@@ -424,7 +432,7 @@ public enum DebriefExport {
         }
         out.append("")
 
-        out.append("## Réglages de l'algorithme (version \(d.settingsVersion))")
+        out.append("## Réglages en service, figés (version \(d.settingsVersion))")
         out.append("")
         out += table(["Paramètre", "Valeur", "Bornes", "Sens"], d.settings.map { s in
             [s.parameter, exact(s.value), "\(exact(s.min)) – \(exact(s.max))", s.description]

@@ -91,4 +91,43 @@ final class PumpCheckJournalTests: XCTestCase {
         let aside = try XCTUnwrap(files.first { $0.contains("illisible") })
         XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent(aside), encoding: .utf8), "pas du json")
     }
+
+    /// (V104) Écriture atomique : le numéro de fichier change à chaque écriture, et seulement là.
+    private func fileNumber() throws -> UInt64 {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: fileURL.path)[.systemFileNumber] as? UInt64)
+    }
+
+    func testUnchangedStateIsNotRewritten() throws {
+        let journal = PumpCheckJournal(fileURL: fileURL)
+        let now = Date(timeIntervalSince1970: 1_765_000_000.123456)
+        let result = PumpCheckResult(discrepancies: [], concordant: [], matchedPatches: [11, 12, 13], clockOffset: nil, clockSkewed: false)
+        journal.noteRead(result, now: now)
+        journal.add([entry("a", detectedAt: now)])
+        let number = try fileNumber()
+        journal.noteRead(result, now: now)
+        XCTAssertTrue(journal.add([entry("a", detectedAt: now)]).isEmpty)
+        journal.update(id: "inconnu") { $0.notifiedAt = now }
+        XCTAssertEqual(try fileNumber(), number)
+        journal.update(id: "a") { $0.notifiedAt = now }
+        XCTAssertNotEqual(try fileNumber(), number)
+        XCTAssertEqual(PumpCheckJournal(fileURL: fileURL).entries.first?.notifiedAt, now)
+    }
+
+    func testUnreadableFileIsRewrittenEvenWithoutChange() throws {
+        try Data("abîmé".utf8).write(to: fileURL)
+        PumpCheckJournal(fileURL: fileURL).update(id: "inconnu") { _ in }
+        XCTAssertNoThrow(try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)))
+        let copies = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.contains("illisible-") }
+        XCTAssertEqual(copies.count, 1)
+    }
+
+    /// Format V103 : clés dans un ordre quelconque.
+    func testV103FileStillDecodes() throws {
+        try Data(#"{"matchedPatches":[12,11],"startedAt":1765000000,"entries":[],"lastSuccessfulCheck":1765003600}"#.utf8)
+            .write(to: fileURL)
+        let journal = PumpCheckJournal(fileURL: fileURL)
+        XCTAssertEqual(journal.matchedPatches, [11, 12])
+        XCTAssertEqual(journal.startedAt, t0)
+        XCTAssertEqual(journal.lastSuccessfulCheck, t0.addingTimeInterval(3_600))
+    }
 }

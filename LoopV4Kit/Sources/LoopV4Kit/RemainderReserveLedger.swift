@@ -46,6 +46,7 @@ public final class RemainderReserveLedger: @unchecked Sendable {
             if let data = try? Data(contentsOf: fileURL), let list = try? JSONDecoder().decode([RemainderReserve].self, from: data) {
                 reserves = list
             } else {
+                UnreadableCopy.keep(fileURL)   // (V104) preuve gardée avant toute réécriture
                 faultNotes.append("registre des restes de repas illisible au chargement : aucune réserve reprise, vérifier l'insuline active")
             }
         }

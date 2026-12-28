@@ -89,7 +89,7 @@ public struct InsulinLogEntry: Codable, Equatable, Sendable, Identifiable {
     }
 
     /// Marque de la ligne dans l'onglet Log : « confirmé par la pompe » ou « écart » ; nil si la pompe n'a rien dit.
-    public var pumpMark: String? { pump.map { $0.confirmed ? "confirmé par la pompe" : "écart" } }
+    public var pumpMark: String? { pump.map { $0.confirmed ? "confirmé par la pompe" : ($0.hasNoBolusRecord || $0.unresolvedPair ? "délivrance inconnue" : "écart") } }
 
     private var lengthText: String {
         guard let end, end > date else { return "" }
@@ -100,6 +100,11 @@ public struct InsulinLogEntry: Codable, Equatable, Sendable, Identifiable {
 /// Ce que la pompe a enregistré pour une dose de Loop (v98, vérification de la pompe).
 public struct PumpDoseCheck: Codable, Equatable, Sendable {
     /// Un enregistrement de la pompe concorde avec la dose de Loop (écart sous 0,1 U).
+    public var unresolvedPair: Bool { discrepancyID?.hasPrefix("ambiguous-") == true }
+    public var hasNoBolusRecord: Bool {
+        !confirmed && programmed == nil && (delivered == nil || delivered == 0)
+            && discrepancyID?.hasPrefix("loop-") == true
+    }
     public var confirmed: Bool
     /// Programmé et délivré selon la pompe (U).
     public var programmed: Double?
@@ -249,6 +254,16 @@ public final class InsulinLog: @unchecked Sendable {
                     updated.automatic = existing.automatic
                     updated.pumpProgrammed = existing.pumpProgrammed
                     updated.simulator = existing.simulator == true || dose.simulator == true ? true : nil
+                    // Au redémarrage, la première recopie peut précéder la lecture de la pompe.
+                    // Conserver la concordance uniquement pour un bolus strictement identique.
+                    if dose.kind == .bolus, dose.pump == nil, existing.kind == .bolus,
+                       existing.pump?.confirmed == true, existing.removedFromLoop == nil,
+                       dose.date == existing.date, dose.end == existing.end,
+                       let units = dose.units, units.isFinite, units == existing.units,
+                       dose.declared == existing.declared, dose.automatic == existing.automatic,
+                       dose.simulator != true, existing.simulator != true {
+                        updated.pump = existing.pump
+                    }
                     updated.removedFromLoop = nil
                     if updated == existing { continue }
                 }
@@ -444,6 +459,22 @@ enum UnreadableFile {
     }
 }
 
+/// (V104) Fichier d'état de dose illisible : COPIÉ (jamais déplacé) en « <nom>.illisible-<horodatage>.json » avant toute
+/// réécriture. L'original reste en place : au lancement suivant, il est encore vu comme illisible, pas comme absent.
+public enum UnreadableCopy {
+    /// Rend la copie, nil si elle a échoué.
+    @discardableResult
+    public static func keep(_ url: URL, now: Date = Date()) -> URL? {
+        let base = url.deletingPathExtension()
+        let stamp = Int(now.timeIntervalSince1970)
+        var target = base.appendingPathExtension("illisible-\(stamp).json")
+        if FileManager.default.fileExists(atPath: target.path) {
+            target = base.appendingPathExtension("illisible-\(stamp)-\(UUID().uuidString).json")
+        }
+        return (try? FileManager.default.copyItem(at: url, to: target)) != nil ? target : nil
+    }
+}
+
 // MARK: - Lignes de l'onglet Log
 
 /// Une ligne de l'onglet Log : dose réelle, ou action de la boucle (proposée, validée, simulée…).
@@ -506,7 +537,7 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
     /// Correction faite d'après la pompe : « Annuler la correction » (identifiant de l'écart).
     public var correctionDiscrepancyID: String? = nil
     /// « confirmé par la pompe » ou « écart » ; nil si la pompe n'a rien dit.
-    public var pumpMark: String? { pump.map { $0.confirmed ? "confirmé par la pompe" : "écart" } }
+    public var pumpMark: String? { pump.map { $0.confirmed ? "confirmé par la pompe" : ($0.hasNoBolusRecord || $0.unresolvedPair ? "délivrance inconnue" : "écart") } }
 
     /// Durée pendant laquelle un bolus noté par erreur peut être supprimé : celle sur laquelle le journal repère une
     /// dose effacée dans Loop (fenêtre de 20 h de `GhostConnector.updateInsulinLog`), pour que la ligne soit marquée.
@@ -525,7 +556,13 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
         let n: (Double) -> String = { LoopActions.number($0) + " U" }
         var lines: [(String, String)] = []
         if let programmed = pump.programmed { lines.append(("Programmé", n(programmed))) }
-        if let delivered = pump.delivered { lines.append(("Délivré selon la pompe", n(delivered))) }
+        if pump.unresolvedPair {
+            lines.append(("Délivrance", "Inconnue, rapprochement incertain"))
+        } else if pump.hasNoBolusRecord {
+            lines.append(("Délivrance", "Inconnue, ligne de pompe absente"))
+        } else if let delivered = pump.delivered {
+            lines.append((pump.confirmed ? "Quantité Loop concordante" : "Délivré selon la pompe", n(delivered)))
+        }
         if let counted = pump.loopUnits { lines.append(("Ce que Loop comptait", n(counted))) }
         lines.append(("Début", PumpCheckPolicy.hour(date, timeZone)))
         if let delivered = pump.delivered, delivered > 0, category == .bolus, !isCorrection {
@@ -550,22 +587,29 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
                           isRealDose: true,
                           removableBolusID: e.kind == .bolus && e.removedFromLoop == nil
                               && (e.declared || e.simulator == true) ? e.id : nil,
-                          delivery: e.declared ? .declared : (e.injected ? (e.kind == .bolus ? .injected : .applied) : .notSent),
+                          delivery: e.declared ? .declared : (e.injected ? (e.kind == .bolus ? Self.evidenceLabel(e.pump) : .applied) : .notSent),
                           pump: e.pump, correctionUndone: e.kind == .pumpCorrection && (e.correctionUndone == true || e.removedFromLoop != nil),
                           correctionDiscrepancyID: e.kind == .pumpCorrection ? e.pump?.discrepancyID : nil)
         }
         let loopActions = actions.map { a in
             InsulinLogRow(id: "action-" + a.id.uuidString, date: a.date,
                           category: [.basalProposed, .basalApplied, .basalCancelled].contains(a.kind) ? .basal : .bolus,
-                          origin: a.simulated ? "Simulation" : origin(of: a.kind), summary: a.summary, units: a.units,
+                          origin: a.simulated ? "Simulation" : (a.isLaunchedSplit ? "Validé" : origin(of: a.kind)), summary: a.summary, units: a.units,
                           rate: a.rate, durationMinutes: a.duration.map { Int(($0 / 60).rounded()) },
                           glucose: a.glucose, mode: a.mode, simulated: a.simulated, detail: a.reason, isRealDose: false,
-                          delivery: a.simulated ? .notSent : delivery(of: a.kind))
+                          delivery: a.simulated ? .notSent : (a.isLaunchedSplit ? .none : delivery(of: a.kind)))
         }
         return (doses + loopActions).sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
     }
 
     /// Une action de la boucle a-t-elle fait partir de l'insuline ? (la dose partie a, elle, sa propre ligne)
+    static func evidenceLabel(_ check: PumpDoseCheck?) -> Delivery {
+        guard let check else { return .injected }
+        if check.hasNoBolusRecord || check.unresolvedPair { return .uncertain }
+        if check.delivered == 0 { return .none }
+        return .injected
+    }
+
     static func delivery(of kind: LoopAction.Kind) -> Delivery {
         switch kind {
         case .bolusRefused, .bolusExpired, .bolusWithdrawn, .bolusFailed, .blocked, .mealProposed, .validationNeeded,

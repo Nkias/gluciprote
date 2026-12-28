@@ -204,18 +204,18 @@ final class DailyDebriefTests: XCTestCase {
         let change = SettingChange(parameter: "riseSlope", from: 2, to: 2.5, reason: "test")
         let verdict = DailyDebrief.replay(changes: [change], settings: .default, days: 14,
                                           journalInputs: inputs(later: 120), skippedDays: ["2026-10-30"])
-        XCTAssertTrue(verdict.accepted)
+        XCTAssertFalse(verdict.accepted)
         XCTAssertEqual(verdict.skippedDays, ["2026-10-30"])
         XCTAssertEqual(verdict.changedLoops, 0, "glycémie plate : la pente hors fenêtre ne change aucune dose")
         XCTAssertTrue(verdict.reason.contains("2026-10-30"), verdict.reason)
     }
 
-    func testReplayAcceptsHarmlessChange() {
+    func testReplayDoesNotAdoptUnmeasurableChange() {
         // Aucune montée dans ces données : le seuil de montée ne change aucune décision.
         let change = SettingChange(parameter: "riseSlope", from: 2, to: 2.5, reason: "test")
         let verdict = DailyDebrief.replay(changes: [change], settings: .default, days: 14,
                                           journalInputs: inputs(later: 85))
-        XCTAssertTrue(verdict.accepted, verdict.reason)
+        XCTAssertFalse(verdict.accepted, verdict.reason)
         XCTAssertEqual(verdict.candidateTimeInRange ?? 0, verdict.currentTimeInRange ?? 1, accuracy: 1e-9)
         XCTAssertEqual(verdict.settings.version, 2)
         XCTAssertEqual(verdict.settings.riseSlope, 2.5)
@@ -258,5 +258,25 @@ final class DailyDebriefTests: XCTestCase {
         XCTAssertEqual(DailyDebrief.firstName, "la personne")
         DailyDebrief.setFirstName("  Camille ")
         XCTAssertEqual(DailyDebrief.firstName, "Camille")
+    }
+}
+
+extension DailyDebriefTests {
+    func testExpiredDifferencesDoNotShiftAnotherDay() {
+        let c = SettingChange(parameter: "preBolusShare", from: 0.3, to: 0.4, reason: "test")
+        var series = inputs(later: 160)
+        series.append(input(at(12, 15).addingTimeInterval(30 * 3600), glucose: 54))
+        let r = DailyDebrief.replay(changes: [c], settings: .default, journalInputs: series)
+        XCTAssertEqual(r.changedLoops, 1)
+        XCTAssertEqual(r.minimumSimulated ?? -1, 54, accuracy: 1e-8)
+        XCTAssertFalse(r.accepted)
+        XCTAssertTrue(r.reason.contains("non concluant"))
+    }
+
+    func testUnchangedDosesAreNotEvidence() {
+        let c = SettingChange(parameter: "riseSlope", from: 2, to: 2.5, reason: "test")
+        let r = DailyDebrief.replay(changes: [c], settings: .default, journalInputs: inputs(later: 110))
+        XCTAssertEqual(r.changedLoops, 0)
+        XCTAssertTrue(r.reason.contains("non concluant"))
     }
 }

@@ -132,13 +132,17 @@ public struct MealDetectorSettings: Codable, Equatable, Sendable {
     /// Calibré sur l'historique et validé en conception : seulement alors utilisable pour piloter.
     public var validated: Bool
     public var calibratedAt: Date?
+    /// Comparaison avec la détection actuelle, mesurée par le banc qui a produit ces réglages (V106) ; nil pour un
+    /// fichier plus ancien. Sert seulement à l'affichage : le moteur ne la lit pas.
+    public var comparison: MealDetectorComparison?
 
     public init(version: Int = 1, base: KalmanCusumSettings = KalmanCusumSettings(), validated: Bool = false,
-                calibratedAt: Date? = nil) {
+                calibratedAt: Date? = nil, comparison: MealDetectorComparison? = nil) {
         self.version = version
         self.base = base.bounded
         self.validated = validated
         self.calibratedAt = calibratedAt
+        self.comparison = comparison
     }
 
     public static let `default` = MealDetectorSettings()
@@ -156,9 +160,7 @@ public struct MealDetectorSettings: Codable, Equatable, Sendable {
 
     /// Lecture sûre : fichier absent ou illisible → valeurs par défaut.
     public static func load(from url: URL = defaultURL) -> MealDetectorSettings {
-        guard let data = try? Data(contentsOf: url),
-              let s = try? JSONDecoder().decode(MealDetectorSettings.self, from: data) else { return .default }
-        return MealDetectorSettings(version: s.version, base: s.base, validated: s.validated, calibratedAt: s.calibratedAt)
+        MealCalibrationRead.read(from: url).settings
     }
 
     public func save(to url: URL = defaultURL) throws {
@@ -462,7 +464,7 @@ public final class KalmanCusumDetector: MealDetector {
         var tau = KalmanCusumSettings.threshold(falseAlarmInterval: night ? s.nightFalseAlarmInterval : s.falseAlarmInterval,
                                                 shift: m)
         if s.habitsPrior {
-            let p = Self.mealProbability(at: t, habits: input.habits, timeZone: input.timeZone)
+            let p = Self.mealProbability(at: t, habits: input.cusumSchedule, timeZone: input.timeZone)
             tau *= max(s.habitsFloor, 1 - s.habitsLambda * p)
         }
         state.lastThreshold = tau
@@ -627,6 +629,34 @@ public final class KalmanCusumDetector: MealDetector {
     public func importState(_ data: Data) {
         if let s = try? JSONDecoder().decode(State.self, from: data), s.x.count == MealStateModel.n {
             state = s
+        }
+    }
+}
+
+
+/// Le fichier absent et le fichier invalide ont le même repli, mais pas le même diagnostic.
+public enum MealCalibrationRead: Equatable, Sendable {
+    case absent, unreadable, loaded(MealDetectorSettings)
+    public var settings: MealDetectorSettings {
+        if case .loaded(let s) = self { return s }
+        return .default
+    }
+    public static func read(from url: URL = MealDetectorSettings.defaultURL) -> Self {
+        do {
+            let s = try JSONDecoder().decode(MealDetectorSettings.self, from: Data(contentsOf: url))
+            return .loaded(MealDetectorSettings(version: s.version, base: s.base, validated: s.validated,
+                                               calibratedAt: s.calibratedAt, comparison: s.comparison))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return .absent
+        } catch { return .unreadable }
+    }
+    var label: String {
+        switch self {
+        case .absent: return "Le fichier de calibrage est absent. Les réglages par défaut s’appliquent."
+        case .unreadable: return "Le fichier de calibrage est illisible. Les réglages par défaut s’appliquent."
+        case .loaded(let s):
+            let day = s.calibratedAt.map { " du " + $0.formatted(date: .numeric, time: .omitted) } ?? " sans date"
+            return "Calibrage de version \(s.version)" + day + (s.validated ? " validé." : " non validé.")
         }
     }
 }

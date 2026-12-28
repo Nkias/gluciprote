@@ -14,7 +14,9 @@ public struct LoopDeviceSnapshot: Equatable, Sendable {
     public var activeBasalSince: Date?
     public var lastLoopCompleted: Date?
     public var reservoirUnits: Double?
-    /// Fin du patch (date). Loop n'expose que le pourcentage d'usure : cette date reste `nil` côté Loop.
+    /// Données d’affichage uniquement. Les avertissements conservent leurs entrées habituelles.
+    public var patchDisplay: PatchDisplay? = nil
+    /// Date éventuelle fournie à DeviceCheck, indépendante du compte à rebours affiché.
     public var pumpExpiry: Date?
     public var sensorExpiry: Date?
     /// Usure du patch et du capteur selon Loop, de 0 à 1.
@@ -34,6 +36,50 @@ public struct LoopDeviceSnapshot: Equatable, Sendable {
         self.sensorExpiry = sensorExpiry
         self.pumpLifecyclePercent = pumpLifecyclePercent
         self.sensorLifecyclePercent = sensorLifecyclePercent
+    }
+}
+
+/// Le compteur Medtrum utilise le début du délai de grâce, et non son terme.
+/// Aucune date n’est recalculée à partir d’une durée théorique ou d’un pourcentage.
+public struct PatchDisplay: Equatable, Sendable {
+    private let synchronizedAt: Date
+    private let nominalEnd: Date
+    private let finalEnd: Date
+    private let isSuspended: Bool
+
+    /// Extrait seulement les dates. Le dictionnaire d’état de la pompe n’est jamais conservé.
+    public init?(state: [String: Any]) {
+        guard state["isOnboarded"] as? Bool == true,
+              let status = state["pumpState"] as? UInt8,
+              // Medtrum PatchState distingue deux états actifs et sept suspensions ou pauses.
+              status == 32 || status == 33 || (64...70).contains(status),
+              let started = state["patchActivatedAt"] as? Date,
+              let sync = state["lastSync"] as? Date,
+              let nominal = state["patchGracePeriodFrom"] as? Date,
+              let end = state["patchExpiresAt"] as? Date,
+              [started, sync, nominal, end].allSatisfy({ $0.timeIntervalSinceReferenceDate.isFinite }),
+              started <= sync, started < nominal, nominal <= end else { return nil }
+        isSuspended = (64...70).contains(status)
+        synchronizedAt = sync
+        nominalEnd = nominal
+        finalEnd = end
+    }
+
+    /// La limite de fraîcheur de l’écran ne change aucune alerte du dispositif.
+    public func text(at now: Date) -> String? {
+        let age = now.timeIntervalSince(synchronizedAt)
+        guard age >= 0, age <= DeviceCheck.loopStaleAfter, now < finalEnd else { return nil }
+        guard let remaining = deadline(at: now) else { return nil }
+        return isSuspended ? "pompe suspendue, " + remaining : remaining
+    }
+
+    private func deadline(at now: Date) -> String? {
+        guard now < nominalEnd else { return "délai de grâce" }
+        guard let minutes = Int(exactly: (nominalEnd.timeIntervalSince(now) / 60).rounded(.down)) else { return nil }
+        if minutes == 0 { return "moins d’une minute" }
+        if minutes < 60 { return minutes == 1 ? "1 min restante" : "\(minutes) min restantes" }
+        let duration = String(format: "%ld h %02ld", minutes / 60, minutes % 60)
+        return duration + (minutes < 120 ? " restante" : " restantes")
     }
 }
 

@@ -158,4 +158,16 @@ final class SplitBolusPlanTests: XCTestCase {
         XCTAssertEqual(s, SplitBolusSettings())
         XCTAssertEqual(s.duoIntervalMinutes, 30)
     }
+
+    /// V104 : carré de 45 min ; 80 pas en 7 envois = six de 0,55 U puis 0,70 U.
+    func testSquare45Minutes() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let plan = SplitBolusPlan(kind: .square, totalUnits: 4, durationMinutes: 45, start: start)
+        XCTAssertEqual(plan.sends.map { Int($0.date.timeIntervalSince(start) / 60) }, [0, 7, 14, 21, 28, 35, 42])
+        for (send, units) in zip(plan.sends, [0.55, 0.55, 0.55, 0.55, 0.55, 0.55, 0.70]) {
+            XCTAssertEqual(send.units, units, accuracy: 1e-9)
+        }
+        XCTAssertEqual(plan.sends.reduce(0) { $0 + $1.units }, 4, accuracy: 1e-9)
+        XCTAssertEqual(SplitBolusPlan(kind: .square, totalUnits: 4, durationMinutes: 30, start: start), plan)
+    }
 }

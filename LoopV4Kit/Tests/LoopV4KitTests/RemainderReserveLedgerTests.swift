@@ -192,4 +192,19 @@ final class RemainderReserveLedgerTests: XCTestCase {
         l.observeBoluses([InjectedBolus(date: t0.addingTimeInterval(120), units: 2, automatic: true)])
         XCTAssertEqual(l.units, 0, accuracy: 1e-9, "limite connue documentée, pas un comportement souhaité")
     }
+
+    /// (V104) Fichier illisible : copie de côté avant que le registre réécrive.
+    func testUnreadableRegistryIsCopiedAsideBeforeRewrite() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rrl-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let original = Data("abîmé".utf8)
+        try original.write(to: dir.appendingPathComponent("remainder-reserves.json"))
+        let l = RemainderReserveLedger(directory: dir)
+        XCTAssertEqual(l.takeFaultNotes().count, 1)
+        XCTAssertTrue(l.observePending(id: UUID(), units: 1, since: t0))
+        let copies = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            .filter { $0.hasPrefix("remainder-reserves.illisible-") }
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(try XCTUnwrap(copies.first))), original)
+    }
 }

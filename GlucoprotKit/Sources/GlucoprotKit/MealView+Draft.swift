@@ -102,6 +102,7 @@ extension MealView {
         glucoseIsManual = false
         resugar = false
         doneBolus = nil
+        mealSplit = .normal
         bolusRoute = bolusRoute.afterSave
         moment = .suggested(for: .now)
         momentIsManual = false

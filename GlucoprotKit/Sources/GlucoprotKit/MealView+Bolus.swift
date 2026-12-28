@@ -225,6 +225,14 @@ extension MealView {
 
     var saveSection: some View {
         Section {
+            // V104 : au-dessus du bouton. `AnyView` : la taille ne s'ajoute pas à la pile.
+            if splitOffered, let loop {
+                AnyView(MealSplitPicker(choice: $mealSplit, minutes: $squareMinutes, units: chosenBolus,
+                                        carbs: totalCarbs, bridge: loop))
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+            }
+
             Button(action: save) {
                 Label(saveTitle, systemImage: usesPump && !items.isEmpty && !result.isWithheld ? "drop.fill" : "square.and.arrow.down")
             }

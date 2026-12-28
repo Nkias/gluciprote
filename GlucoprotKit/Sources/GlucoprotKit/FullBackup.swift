@@ -1,4 +1,5 @@
 import Foundation
+import GlucoprotArchive
 import Security
 import SQLite3
 import CryptoKit
@@ -46,6 +47,8 @@ public enum FullBackup {
     static let localExclusions: Set<String> = [
         "tmp", "Library/Caches", "Library/Preferences", "Library/SplashBoard", "Library/Saved Application State",
         "Library/Cookies", "Library/WebKit", "Library/HTTPStorages", "Library/Sounds", stagingPath,
+        // Archives chiffrées (V106) : elles ont leurs propres copies, et une file ancienne ne doit pas revenir à l'import.
+        ArchiveCenter.exportExclusion,
         "SystemData", ".com.apple.mobile_container_manager.metadata.plist",
     ]
     static let groupExclusions: Set<String> = [
@@ -554,6 +557,21 @@ enum KeychainExport {
 
     private static let classes: [(CFString, String)] = [(kSecClassGenericPassword, "genp"), (kSecClassInternetPassword, "inet")]
 
+    /// Services que cet export ne lit jamais et que l'import n'écrit jamais. La clé des archives (V106) ne quitte
+    /// l'iPhone que par son code de récupération, et une sauvegarde ne remplace jamais la clé en place.
+    static let reservedServices: Set<String> = [KeychainKeyStore.service]
+
+    static func isReserved(_ service: String?) -> Bool {
+        service.map(reservedServices.contains) ?? false
+    }
+
+    /// Éléments qu'un import a le droit d'écrire dans le trousseau. Un mot de passe sans service, ou un mot de passe
+    /// de site sans serveur, ne désigne rien de précis : le remplacer effacerait tous les éléments du même compte,
+    /// clé des archives comprise. Il n'est jamais écrit (relecture, constat 13).
+    static func restorable(_ items: [Item]) -> [Item] {
+        items.filter { !isReserved($0.service) && ($0.itemClass == "inet" ? $0.server : $0.service) != nil }
+    }
+
     static func readAll(services: Set<String>? = nil) -> [Item] {
         var items: [Item] = []
         for (secClass, name) in classes {
@@ -567,6 +585,7 @@ enum KeychainExport {
                   let list = result as? [[String: Any]] else { continue }
             for attributes in list {
                 let service = attributes[kSecAttrService as String] as? String
+                if isReserved(service) { continue }
                 if let services, !services.contains(service ?? "") { continue }
                 var item = Item(itemClass: name, service: service,
                                 account: attributes[kSecAttrAccount as String] as? String,
@@ -612,7 +631,7 @@ enum KeychainExport {
     @discardableResult
     static func restore(_ items: [Item]) -> Int {
         var written = 0
-        for item in items {
+        for item in restorable(items) {
             guard let secClass = classes.first(where: { $0.1 == item.itemClass })?.0 else { continue }
             let query = identity(item, secClass: secClass)
             SecItemDelete(query as CFDictionary)

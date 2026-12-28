@@ -28,6 +28,9 @@ public final class InsulinLogViewModel: ObservableObject {
     @Published public private(set) var exportedThrough: Date?
     private let log: InsulinLog
     private let actions: LoopActionLog
+    private let ledger: DeclaredRemovalLedger
+    /// Doses déclarées que le retrait automatique n'a pas pu enlever, encore comptées (V104).
+    @Published private(set) var stuckDoses: [DeclaredDoseGuide] = []
 
     /// « Injecté : bolus 23,9 U (dont Loop 10 U), basale 9,2 U » pour chaque jour ; la basale sur 14 jours au plus.
     static func totals(entries: [InsulinLogEntry], now: Date) -> [Date: String] {
@@ -55,9 +58,11 @@ public final class InsulinLogViewModel: ObservableObject {
         return result
     }
 
-    nonisolated public init(log: InsulinLog = .shared, actions: LoopActionLog = .shared) {
+    nonisolated public init(log: InsulinLog = .shared, actions: LoopActionLog = .shared,
+                            ledger: DeclaredRemovalLedger = DeclaredRemovalLedger()) {
         self.log = log
         self.actions = actions
+        self.ledger = ledger
     }
 
     /// Retire de Loop un bolus déclaré, par son identifiant de journal ; branché par Loop au lancement. Nil : la
@@ -84,6 +89,14 @@ public final class InsulinLogViewModel: ObservableObject {
         }
     }
 
+    /// Bouton « Supprimer cette dose » (V104) : la ligne de la dose, puis exactement le chemin du balayage.
+    func removeStuckDose(_ dose: DeclaredDoseGuide) async -> String {
+        guard let row = rows.first(where: { $0.removableBolusID == dose.id }) else {
+            return "Ce bolus ne peut plus être supprimé."
+        }
+        return await removeBolus(row)
+    }
+
     private static func authenticate(reason: String) async -> Bool {
         #if os(iOS)
         let context = LAContext()
@@ -98,8 +111,9 @@ public final class InsulinLogViewModel: ObservableObject {
         #endif
     }
 
-    public func reload() {
+    public func reload(now: Date = Date()) {
         let entries = log.entries
+        stuckDoses = DeclaredDoseGuide.pending(entries: entries, ledger: ledger, now: now)
         rows = InsulinLogRow.make(entries: entries, actions: actions.all)
         dayTotals = Self.totals(entries: entries, now: Date())
         exportedThrough = log.exportedThrough
@@ -186,6 +200,8 @@ public struct InsulinLogView: View {
 
     private var content: some View {
         List {
+            DeclaredDoseGuideSections(doses: model.stuckDoses, delete: model.canRemoveBolus
+                ? { dose in Task { message = await model.removeStuckDose(dose) } } : nil)
             Section {
                 Picker("Afficher", selection: $filter) {
                     ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
@@ -249,6 +265,7 @@ public struct InsulinLogView: View {
         }
         .refreshable { model.reload() }
         #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in model.reload() }
         .sheet(item: $detailRow) { row in
             PumpDoseDetailSheet(row: row) { model.reload() }
         }

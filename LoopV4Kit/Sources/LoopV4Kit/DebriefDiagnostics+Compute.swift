@@ -352,7 +352,7 @@ extension DebriefDiagnostics {
         let replayEffects = week.map { h -> ReplayEffect in
             let (noEffect, effect) = replayEffect(h)
             return ReplayEffect(date: full.string(from: h.date), changes: changesText(h), accepted: h.accepted,
-                                changedLoops: h.changedLoops, extraGhostUnits: h.extraGhostUnits.flatMap(DebriefExport.r),
+                                queued: h.queued, changedLoops: h.changedLoops, extraGhostUnits: h.extraGhostUnits.flatMap(DebriefExport.r),
                                 noEffect: noEffect, effect: effect)
         }
 

@@ -192,9 +192,11 @@ public enum DailyDebrief {
         proposition qui les vise ou qui sort des bornes. Sont gelés : les verrous V1 à V10, la nuit de 0 h à \
         6 h sans dose automatique, le plancher anti-hypo de 100 mg/dL sans repas, les plafonds par dose et par \
         heure, le seuil de validation de 5 U, le maximum de 80 % du bolus estimé, la règle des 30 repas connus, \
-        et les réglages de traitement du diabétologue (sensibilité, ratio, cible). Chaque correction acceptée \
-        est rejouée sur les 14 derniers jours et refusée si elle crée une seule hypo simulée ou baisse le temps \
-        dans la cible : propose des changements prudents, un ou deux à la fois.
+        et les réglages de traitement du diabétologue (sensibilité, ratio, cible). Aucune proposition n'est \
+        appliquée seule : elle va dans une liste d'attente et un seul réglage change par semaine, sur décision \
+        humaine. Chaque proposition est rejouée sur les 14 derniers jours et écartée si elle crée une seule hypo \
+        simulée, baisse le temps dans la cible, ne change aucune dose ou laisse le rejeu non concluant : propose \
+        des changements prudents, un ou deux à la fois.
         """
     }
 
@@ -296,7 +298,8 @@ public enum DailyDebrief {
             lines.append(line)
         }
         lines.append("")
-        lines.append("## Réglages actuels de l'algorithme (version \(settings.version))")
+        lines.append("## Réglages en service, figés (version \(settings.version))")
+        lines.append("Ces valeurs sont celles du moteur Gluciprote. Elles ne changent que sur décision humaine ou par retour arrière.")
         for name in AlgorithmSettings.parameterNames {
             let range = AlgorithmSettings.bounds[name] ?? 0...0
             lines.append("- \(name) = \(exact(settings.value(of: name))) (bornes \(exact(range.lowerBound)) – "

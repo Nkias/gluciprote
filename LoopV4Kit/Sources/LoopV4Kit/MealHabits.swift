@@ -79,6 +79,9 @@ public enum MealHabits {
     public static func habits(meals: [MealRecord], glucose: [GlucosePoint], now: Date,
                               timeZone: TimeZone, settings: AlgorithmSettings = .default) -> [MealHabit] {
         let start = now.addingTimeInterval(-historyDays * 86400)
+        // V106 lot F : un « Je mange, repas habituel » compte pour l'estimation basse qui le portait avant la V106
+        // (`habitCarbs`), jamais pour la quantité retenue à l'écran. Les autres repas sont rendus tels quels.
+        let meals = meals.map(\.forHabits)
         // Repas incohérents (NaN, négatifs, nuls) ou hors des 90 jours : ignorés.
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone

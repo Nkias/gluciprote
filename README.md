@@ -23,7 +23,7 @@ fonctionnalités et ses résultats, sur [cheu.myspheremedia.com/gluciprote](http
 > - Une IA peut se tromper. Elle explique et propose, elle ne remplace jamais ton équipe soignante.
 > - Garde toujours un moyen de corriger et de mesurer sans l'app (stylo, lecteur de glycémie).
 > - Avant d'installer ou de mettre à jour, lis les avertissements d'usage et les limites connues de la version dans
->   le [journal des changements](CHANGELOG.md). La 1.4.0 change des règles de calcul et d'envoi d'insuline.
+>   le [journal des changements](CHANGELOG.md). La 1.5.0 change des règles de calcul et d'envoi d'insuline.
 > - **Nous ne distribuons aucune application compilée** : pas d'App Store, pas de TestFlight public.
 >   Ce dépôt contient uniquement le code source.
 
@@ -37,6 +37,8 @@ fonctionnalités et ses résultats, sur [cheu.myspheremedia.com/gluciprote](http
   insuline automatique de 0 h à 6 h). Chaque envoi est notifié et inscrit au journal.
 - Loop peut en revanche régler la **basale** (basales temporaires, baisses et coupures). Les hausses
   automatiques de la basale sont interdites la nuit, de 0 h à 6 h.
+- **Réglages de l'algorithme figés (depuis la 1.5.0)** : le bilan du soir propose un changement, la personne l'applique
+  elle-même avec Face ID, un seul par période de 7 jours. Lis d'abord les limites connues de la version.
 - Changer le mode de boucle ou l'algorithme qui pilote la pompe demande une confirmation par Face ID dès que le
   mode choisi n'est pas la boucle ouverte, même pendant une panne de capteur.
 - Ces règles sont dans `LoopV4Kit` et dans les patchs de `gluciprote/patches/`. Relis-les avant de t'en servir.
@@ -50,6 +52,10 @@ fonctionnalités et ses résultats, sur [cheu.myspheremedia.com/gluciprote](http
   (Gluciprote envoie seul, sous verrous).
 - **Un capteur Libre** (via LibreLinkUp) et **une pompe Medtrum** (grâce à
   [MedtrumKit](https://github.com/jbr7rr/MedtrumKit)).
+- **Des bolus en deux fois (duo) ou sur une durée (carré)** depuis l'écran du repas, avec Face ID.
+- **Un tableau de bord** : glucides couverts par l'insuline active, glucides encore actifs, prévision.
+- **Une page « Messages d'alerte »** qui réunit tous les messages de l'app.
+- **Un suivi sur 14, 30 et 90 jours**, avec la qualité des données, un journal d'incidents et les bilans médicaux.
 - **Des rapports pour l'équipe médicale** : graphiques, PDF, texte rédigé par une IA.
 - **Facultatif** : le suivi du sommeil et de l'apnée avec myAir (ResMed), voir plus bas.
 
@@ -64,6 +70,10 @@ clé d'API** : c'est toi qui paies ta consommation, à l'usage. Aucun serveur de
 2. Dans l'app : **Configuration › Intelligence artificielle**, choisis le fournisseur, colle la clé et touche
    **Tester la clé** (le test ne consomme rien).
 3. Choisis le niveau du modèle : « Précis » ou « Rapide ».
+
+**Débrief du soir** : dès qu'une clé est enregistrée, un bilan de la journée (glycémies, repas, insuline, décisions de
+la boucle et prénom s'il est renseigné) part automatiquement vers le fournisseur de la clé, une fois par jour après 22 h.
+Sans clé enregistrée, rien ne part.
 
 **Un abonnement Claude, ChatGPT ou Codex ne donne pas de clé d'API.** L'API se paie à part, sur le compte
 développeur du fournisseur. La clé est rangée dans le **Trousseau de l'iPhone** et n'est jamais écrite dans le
@@ -132,7 +142,7 @@ pour myAir) documentent où les trouver. Sans eux, myAir reste désactivé et le
 |---|---|
 | `GlucoprotKit/` | L'app : repas, aliments, prévision, rapports, IA |
 | `LoopV4Kit/` | Algorithmes et sécurités de la boucle, avec leurs tests |
-| `gluciprote/` | Patchs pour Loop, scripts, banc d'essai oref0, rapport du fantôme |
+| `gluciprote/` | Patchs pour Loop, scripts, lecteur d'archives, banc d'essai oref0, rapport du fantôme |
 | `fastlane/`, `.github/` | Compilation depuis le navigateur |
 
 ## Contribuer, sécurité, licence

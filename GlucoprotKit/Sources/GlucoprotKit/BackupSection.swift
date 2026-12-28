@@ -55,6 +55,7 @@ struct BackupSection: View {
     var body: some View {
         // Dans Loop seulement : Gluciprote seule garde son export habituel, ci-dessous.
         if let fullBackupFlow {
+            ExportMonthlySection(flow: fullBackupFlow)
             FullBackupSection(flow: fullBackupFlow)
         }
         Section {
@@ -82,7 +83,7 @@ struct BackupSection: View {
         } header: {
             Text("Sauvegarde")
         } footer: {
-            Text("L'export crée un fichier avec tes repas, tes aliments, tes repas favoris et tes réglages. Range-le dans iCloud Drive pour le retrouver si tu supprimes l'app. L'import remplace toutes les données actuelles.")
+            Text("L'export crée un fichier avec tes repas, tes aliments, tes repas favoris et tes réglages. Range-le dans iCloud Drive pour le retrouver si tu supprimes l'app. L'import remplace toutes les données actuelles. Les photos d'assiette ne sont pas dans ce fichier\(fullBackupFlow == nil ? "." : " : elles sont dans l'export complet.")")
         }
 
         Section {
@@ -144,13 +145,19 @@ struct BackupSection: View {
 struct BackupPage: View {
     @Environment(\.loopBridge) private var loopBridge
     @State private var flow: FullBackupFlow?
+    /// Ouverte depuis le bandeau de Suivi : l'export est lancé une seule fois, à la création du flux (V104).
+    var startExport = false
 
     var body: some View {
         SettingsPage(title: "Sauvegarde") { BackupSection(fullBackupFlow: flow) }
             .fullBackupPresentation(flow)
             .task {
                 // Dans Loop seulement : Gluciprote seule garde son export habituel.
-                if flow == nil, let backup = loopBridge?.fullBackup { flow = FullBackupFlow(backup: backup) }
+                if flow == nil, let backup = loopBridge?.fullBackup {
+                    let created = FullBackupFlow(backup: backup)
+                    flow = created
+                    if startExport { created.export(includeKeychain: false) }
+                }
             }
     }
 }

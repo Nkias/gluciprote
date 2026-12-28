@@ -723,13 +723,30 @@ struct DecisionRow: View {
 
 struct SettingsSection: View {
     @ObservedObject var model: GhostViewModel
-    @State private var rollbackTarget: Int?
 
     var body: some View {
-        GhostCard(title: "Réglages de l'algorithme", systemImage: "slider.horizontal.3") {
-            Text("Version \(model.settings.version) en vigueur pour le fantôme")
+        GhostCard(title: "Réglages enregistrés du pilote", systemImage: "lock") {
+            if let pilot = model.savedPilotSettings {
+                Text("Version \(pilot.version) en lecture seule")
+                    .font(.subheadline.weight(.semibold))
+                Text("Ces valeurs sont celles du moteur Gluciprote. Le pilote sélectionné peut être différent.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(AlgorithmSettings.parameterNames, id: \.self) { name in
+                    HStack {
+                        Text(SettingsText.label(name))
+                        Spacer()
+                        Text(SettingsText.value(name, pilot.value(of: name))).fontWeight(.medium)
+                    }.font(.caption)
+                }
+            } else {
+                Text("Réglages du pilote indisponibles. Le fichier est absent, illisible ou incompatible.")
+                    .font(.caption)
+            }
+        }
+        GhostCard(title: "Réglages du débrief", systemImage: "slider.horizontal.3") {
+            Text("Version \(model.settings.version) des anciens essais du débrief")
                 .font(.subheadline.weight(.semibold))
-            Text("Les corrections ne s'appliquent qu'au fantôme : rien n'est changé pour une injection.")
+            Text("Cette archive ne change plus. Les propositions se décident dans Configuration, Réglages figés et propositions.")
                 .font(.caption).foregroundStyle(.secondary)
             values
             Divider()
@@ -738,17 +755,6 @@ struct SettingsSection: View {
             frozen
             Divider()
             historyView
-        }
-        .confirmationDialog("Revenir aux valeurs de la version \(rollbackTarget ?? 0) ?",
-                            isPresented: Binding(get: { rollbackTarget != nil }, set: { if !$0 { rollbackTarget = nil } }),
-                            titleVisibility: .visible) {
-            Button("Revenir à la version \(rollbackTarget ?? 0)") {
-                if let v = rollbackTarget { model.rollback(to: v) }
-                rollbackTarget = nil
-            }
-            Button("Annuler", role: .cancel) { rollbackTarget = nil }
-        } message: {
-            Text("Une nouvelle version est créée avec ces valeurs, toujours dans les bornes. Fantôme seulement.")
         }
     }
 
@@ -780,21 +786,11 @@ struct SettingsSection: View {
     }
 
     @ViewBuilder private var historyView: some View {
-        Text("Historique des corrections").font(.subheadline.weight(.semibold))
+        Text("Historique des corrections du débrief").font(.subheadline.weight(.semibold))
         if model.history.isEmpty {
             Text("Aucune correction pour l'instant : réglages d'origine (version 1).").font(.caption).foregroundStyle(.secondary)
         }
-        ForEach(model.history.reversed()) { SettingsRecordRow(record: $0) }
-        let previous = model.versions.filter { $0.version != model.settings.version }
-        if !previous.isEmpty {
-            Text("Retour arrière").font(.subheadline.weight(.semibold)).padding(.top, 4)
-            ForEach(previous.reversed(), id: \.version) { v in
-                Button { rollbackTarget = v.version } label: {
-                    Label("Revenir à la version \(v.version)", systemImage: "arrow.uturn.backward")
-                }
-                .font(.caption)
-            }
-        }
+        ForEach(model.history.reversed()) { SettingsRecordRow(record: $0, fromDebriefStore: true) }
     }
 }
 
@@ -870,12 +866,14 @@ struct VacationsView: View {
 /// Une proposition (ou un retour arrière) et son verdict.
 struct SettingsRecordRow: View {
     let record: SettingsVersionRecord
+    var fromDebriefStore = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Image(systemName: record.accepted ? "checkmark.circle.fill" : "xmark.circle.fill")
-                    .foregroundStyle(record.accepted ? .green : .red)
+                Image(systemName: record.queued == true ? "clock.fill"
+                      : (record.accepted ? "checkmark.circle.fill" : "xmark.circle.fill"))
+                    .foregroundStyle(record.queued == true ? .orange : (record.accepted ? .green : .red))
                 Text(title).font(.caption.weight(.medium))
                 Spacer()
                 Text(date).font(.caption2).foregroundStyle(.secondary)
@@ -886,8 +884,10 @@ struct SettingsRecordRow: View {
                     .font(.caption2)
             }
             Text(record.verdict).font(.caption2).foregroundStyle(.secondary)
-            if record.accepted && record.appliedToGhostOnly {
-                Text("Appliquée au fantôme seulement.").font(.caption2).foregroundStyle(GhostStyle.ghost)
+            if record.accepted && fromDebriefStore {
+                Text("Enregistrée dans le débrief uniquement.").font(.caption2).foregroundStyle(GhostStyle.ghost)
+            } else if record.accepted {
+                Text("Cette archive ne permet pas de savoir quels réglages sont en service. Consultez la rubrique du pilote.").font(.caption2).foregroundStyle(.secondary)
             }
         }
     }
@@ -895,6 +895,7 @@ struct SettingsRecordRow: View {
     private var title: String {
         switch record.origin {
         case .claude:
+            if record.queued == true { return "Proposition en liste d'attente" }
             return record.accepted ? "Version \(record.settings.version) adoptée" : "Correction refusée"
         case .rollback:
             return "Retour à la version \(record.rollbackTarget ?? 0)" + (record.accepted ? " (version \(record.settings.version))" : "")
